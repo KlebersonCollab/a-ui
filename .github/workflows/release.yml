@@ -1,0 +1,104 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact: a-ui-linux-x64.tar.gz
+            python_embed: false
+          - os: windows-latest
+            artifact: a-ui-windows-x64.zip
+            python_embed: true
+          - os: macos-latest
+            artifact: a-ui-macos-arm64.tar.gz
+            python_embed: false
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout A-UI
+        uses: actions/checkout@v4
+
+      - name: Setup Zig
+        uses: goto-bus-stop/setup-zig@v2
+        with:
+          version: 0.15.2
+
+      - name: Fetch Dear ImGui (docking)
+        shell: bash
+        run: |
+          rm -rf thirdparty/imgui
+          git clone --depth 1 --branch docking https://github.com/ocornut/imgui.git thirdparty/imgui
+
+      - name: Fetch and build SDL3 (static)
+        shell: bash
+        run: |
+          rm -rf thirdparty/SDL thirdparty/sdl3-build thirdparty/sdl3-install
+          git clone --depth 1 --branch release-3.2.x https://github.com/libsdl-org/SDL.git thirdparty/SDL
+          cmake -S thirdparty/SDL -B thirdparty/sdl3-build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DSDL_SHARED=OFF -DSDL_STATIC=ON \
+            -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF \
+            -DSDL_AUDIO=OFF -DSDL_JOYSTICK=OFF -DSDL_HAPTIC=OFF \
+            -DSDL_SENSOR=OFF -DSDL_CAMERA=OFF -DSDL_POWER=OFF -DSDL_GPU=OFF \
+            -DCMAKE_INSTALL_PREFIX="$PWD/thirdparty/sdl3-install"
+          cmake --build thirdparty/sdl3-build --config Release -j 4
+          cmake --install thirdparty/sdl3-build --config Release
+
+      - name: Build A-UI & aui-update
+        run: zig build -Doptimize=ReleaseFast
+
+      - name: Bundle Python embeddable runtime (Windows)
+        if: matrix.python_embed
+        shell: pwsh
+        run: |
+          $url = "https://www.python.org/ftp/python/3.13.3/python-3.13.3-embed-amd64.zip"
+          Invoke-WebRequest -Uri $url -OutFile python-embed.zip
+          New-Item -ItemType Directory -Force -Path zig-out/bin/python/runtime | Out-Null
+          Expand-Archive -Path python-embed.zip -DestinationPath zig-out/bin/python/runtime -Force
+
+      - name: Package artifact (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          tar -czf "${{ matrix.artifact }}" -C zig-out/bin .
+
+      - name: Package artifact (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Compress-Archive -Path zig-out/bin/* -DestinationPath "${{ matrix.artifact }}" -Force
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.artifact }}
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true

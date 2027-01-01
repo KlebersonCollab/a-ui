@@ -333,7 +333,19 @@ void App::StartRuntimeServices() {
     }
 #endif
 
-    // 2. Embedded Python 3.14 mods host (hot reload + watchdog).
+    // 2. Embedded Python 3.14 mods host (bundled python/runtime/ first, then system libpython).
+    // Supports both global mods (~/.config/a-ui/mods or %APPDATA%/A-UI/mods) and local workspace/mods/.
+    std::filesystem::path globalModsDir;
+#if defined(_WIN32)
+    if (const char* appData = std::getenv("APPDATA")) globalModsDir = std::filesystem::path(appData) / "A-UI" / "mods";
+#else
+    if (const char* home = std::getenv("HOME")) globalModsDir = std::filesystem::path(home) / ".config" / "a-ui" / "mods";
+#endif
+    if (!globalModsDir.empty()) {
+        std::error_code gec;
+        std::filesystem::create_directories(globalModsDir, gec);
+    }
+
     m_mods.Configure(
         m_options.workspace / "mods",
         FindPythonFile("python/mods"),
@@ -341,7 +353,9 @@ void App::StartRuntimeServices() {
         [this](const std::string& level, const std::string& text) {
             m_messages.push_back({level == "error" ? "error" : "system", "[mod] " + text});
             m_scrollToBottom = true;
-        });
+        },
+        globalModsDir,
+        FindPythonFile("python/runtime"));
     std::string modErr;
     if (!m_mods.Start(modErr)) {
         m_messages.push_back({"error", "Python mod host unavailable: " + modErr});
@@ -1225,6 +1239,30 @@ void App::DrawDockspace(const char*) {
             if (ImGui::MenuItem("Rollback Changes")) {
                 const Json res = m_registry.Call(*this, "workspace.rollback", Json::object());
                 m_messages.push_back({"system", res.value("ok", false) ? "Workspace rolled back to last snapshot." : "Rollback failed."});
+                m_scrollToBottom = true;
+            }
+            ImGui::Separator();
+            if (ImGui::MenuItem("Check for updates (GitHub)")) {
+                const std::string stateFile = (m_options.workspace / "state.json").string();
+                std::string repo;
+                try {
+                    std::ifstream in(stateFile);
+                    if (in) repo = Json::parse(in).value("githubRepo", "");
+                } catch (...) {}
+                if (repo.empty()) {
+                    m_messages.push_back({"system", "Set `\"githubRepo\": \"owner/repo\"` in workspace/state.json to enable GitHub release checks (current: v0.1.0)."});
+                } else {
+                    const std::string cmd = "python3 -c \"import urllib.request,json; d=json.loads(urllib.request.urlopen('https://api.github.com/repos/" + repo + "/releases/latest',timeout=6).read()); print(d.get('tag_name',''))\" 2>&1";
+                    FILE* pipe = popen(cmd.c_str(), "r");
+                    std::string tag;
+                    if (pipe) {
+                        char buf[256];
+                        if (fgets(buf, sizeof(buf), pipe)) tag = buf;
+                        pclose(pipe);
+                    }
+                    while (!tag.empty() && (tag.back() == '\n' || tag.back() == '\r')) tag.pop_back();
+                    m_messages.push_back({"system", tag.empty() ? "Could not reach GitHub Releases." : ("Current: v0.1.0 | Latest on GitHub: " + tag)});
+                }
                 m_scrollToBottom = true;
             }
             ImGui::EndMenu();

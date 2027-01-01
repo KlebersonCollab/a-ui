@@ -2,6 +2,7 @@
 #include "mods/python_api.h"
 #include "platform/gpu.h"
 #include "ui/viewport3d.h"
+#include "ui/code_view.h"
 #include "imgui.h"
 #include "misc/cpp/imgui_stdlib.h"
 #include <algorithm>
@@ -262,8 +263,11 @@ PyObject* NativeUiInput(PyObject*, PyObject* args) {
     return p_PyUnicode_FromString(text.c_str());
 }
 
-PyObject* NativeUiSameLine(PyObject*, PyObject*) {
-    if (g_inPanel) ImGui::SameLine();
+PyObject* NativeUiSameLine(PyObject*, PyObject* args) {
+    if (!g_inPanel) return IncNone();
+    const float offsetX = p_PyTuple_Size(args) >= 1 ? static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 0))) : 0.0f;
+    const float spacing = p_PyTuple_Size(args) >= 2 ? static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 1))) : -1.0f;
+    ImGui::SameLine(offsetX, spacing);
     return IncNone();
 }
 
@@ -367,7 +371,8 @@ PyObject* NativeUiBeginChild(PyObject*, PyObject* args) {
     const std::string name = PyToStr(p_PyTuple_GetItem(args, 0));
     const float w = static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 1)));
     const float h = static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 2)));
-    ImGui::BeginChild(name.c_str(), ImVec2(w, h), ImGuiChildFlags_Borders);
+    const bool border = p_PyTuple_Size(args) >= 4 ? (p_PyLong_AsLongLong(p_PyTuple_GetItem(args, 3)) != 0) : true;
+    ImGui::BeginChild(name.c_str(), ImVec2(w, h), border ? ImGuiChildFlags_Borders : ImGuiChildFlags_None);
     return IncNone();
 }
 
@@ -415,6 +420,119 @@ PyObject* NativeUiViewport3D(PyObject*, PyObject* args) {
     return IncNone();
 }
 
+PyObject* NativeUiTextColored(PyObject*, PyObject* args) {
+    if (!g_inPanel || p_PyTuple_Size(args) < 2) return IncNone();
+    const std::string text = PyToStr(p_PyTuple_GetItem(args, 0));
+    const ImVec4 col = ImGui::ColorConvertU32ToFloat4(ParseModColor(PyToStr(p_PyTuple_GetItem(args, 1))));
+    ImGui::TextColored(col, "%s", text.c_str());
+    return IncNone();
+}
+
+PyObject* NativeUiSelectable(PyObject*, PyObject* args) {
+    if (!g_inPanel || p_PyTuple_Size(args) < 2) return p_PyBool_FromLong(0);
+    const std::string label = PyToStr(p_PyTuple_GetItem(args, 0));
+    const bool selected = p_PyLong_AsLongLong(p_PyTuple_GetItem(args, 1)) != 0;
+    const float w = p_PyTuple_Size(args) >= 3 ? static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 2))) : 0.0f;
+    const float h = p_PyTuple_Size(args) >= 4 ? static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 3))) : 0.0f;
+    const bool pressed = ImGui::Selectable(label.c_str(), selected, ImGuiSelectableFlags_None, ImVec2(w, h));
+    return p_PyBool_FromLong(pressed ? 1 : 0);
+}
+
+PyObject* NativeUiCursorScreenPos(PyObject*, PyObject*) {
+    if (!g_inPanel) {
+        PyObject* tup = p_PyTuple_New(2);
+        p_PyTuple_SetItem(tup, 0, p_PyFloat_FromDouble(0.0));
+        p_PyTuple_SetItem(tup, 1, p_PyFloat_FromDouble(0.0));
+        return tup;
+    }
+    const ImVec2 pos = ImGui::GetCursorScreenPos();
+    PyObject* tup = p_PyTuple_New(2);
+    p_PyTuple_SetItem(tup, 0, p_PyFloat_FromDouble(static_cast<double>(pos.x)));
+    p_PyTuple_SetItem(tup, 1, p_PyFloat_FromDouble(static_cast<double>(pos.y)));
+    return tup;
+}
+
+PyObject* NativeUiAvailSize(PyObject*, PyObject*) {
+    if (!g_inPanel) {
+        PyObject* tup = p_PyTuple_New(2);
+        p_PyTuple_SetItem(tup, 0, p_PyFloat_FromDouble(0.0));
+        p_PyTuple_SetItem(tup, 1, p_PyFloat_FromDouble(0.0));
+        return tup;
+    }
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    PyObject* tup = p_PyTuple_New(2);
+    p_PyTuple_SetItem(tup, 0, p_PyFloat_FromDouble(static_cast<double>(avail.x)));
+    p_PyTuple_SetItem(tup, 1, p_PyFloat_FromDouble(static_cast<double>(avail.y)));
+    return tup;
+}
+
+PyObject* NativeUiDummy(PyObject*, PyObject* args) {
+    if (!g_inPanel || p_PyTuple_Size(args) < 2) return IncNone();
+    const float w = static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 0)));
+    const float h = static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 1)));
+    ImGui::Dummy(ImVec2(w, h));
+    return IncNone();
+}
+
+PyObject* NativeUiIsItemHovered(PyObject*, PyObject*) {
+    if (!g_inPanel) return p_PyBool_FromLong(0);
+    return p_PyBool_FromLong(ImGui::IsItemHovered() ? 1 : 0);
+}
+
+int ParseStyleColorTarget(const std::string& name) {
+    if (name == "text") return ImGuiCol_Text;
+    if (name == "text_disabled") return ImGuiCol_TextDisabled;
+    if (name == "bg") return ImGuiCol_WindowBg;
+    if (name == "child_bg") return ImGuiCol_ChildBg;
+    if (name == "border") return ImGuiCol_Border;
+    if (name == "button") return ImGuiCol_Button;
+    if (name == "button_hovered") return ImGuiCol_ButtonHovered;
+    if (name == "button_active") return ImGuiCol_ButtonActive;
+    if (name == "header") return ImGuiCol_Header;
+    if (name == "header_hovered") return ImGuiCol_HeaderHovered;
+    if (name == "header_active") return ImGuiCol_HeaderActive;
+    if (name == "frame_bg") return ImGuiCol_FrameBg;
+    return -1;
+}
+
+PyObject* NativeUiPushColor(PyObject*, PyObject* args) {
+    if (!g_inPanel || p_PyTuple_Size(args) < 2) return p_PyBool_FromLong(0);
+    const int idx = ParseStyleColorTarget(PyToStr(p_PyTuple_GetItem(args, 0)));
+    if (idx < 0) return p_PyBool_FromLong(0);
+    const unsigned int col = ParseModColor(PyToStr(p_PyTuple_GetItem(args, 1)));
+    ImGui::PushStyleColor(idx, col);
+    return p_PyBool_FromLong(1);
+}
+
+PyObject* NativeUiPopColor(PyObject*, PyObject* args) {
+    if (!g_inPanel) return IncNone();
+    const int count = p_PyTuple_Size(args) >= 1 ? static_cast<int>(p_PyLong_AsLongLong(p_PyTuple_GetItem(args, 0))) : 1;
+    if (count > 0) ImGui::PopStyleColor(count);
+    return IncNone();
+}
+
+PyObject* NativeUiCodeView(PyObject*, PyObject* args) {
+    if (!g_inPanel || p_PyTuple_Size(args) < 6) return IncNone();
+    const std::string id = PyToStr(p_PyTuple_GetItem(args, 0));
+    const std::string code = PyToStr(p_PyTuple_GetItem(args, 1));
+    const std::string lang = PyToStr(p_PyTuple_GetItem(args, 2));
+    const float w = static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 3)));
+    const float h = static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 4)));
+    const int activeLine = static_cast<int>(p_PyLong_AsLongLong(p_PyTuple_GetItem(args, 5)));
+    DrawCodeView(id, code, lang, w, h, activeLine);
+    return IncNone();
+}
+
+PyObject* NativeUiDiffView(PyObject*, PyObject* args) {
+    if (!g_inPanel || p_PyTuple_Size(args) < 4) return IncNone();
+    const std::string id = PyToStr(p_PyTuple_GetItem(args, 0));
+    const std::string diffText = PyToStr(p_PyTuple_GetItem(args, 1));
+    const float w = static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 2)));
+    const float h = static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 3)));
+    DrawDiffView(id, diffText, w, h);
+    return IncNone();
+}
+
 PyMethodDef g_nativeMethods[] = {
     {"panel", NativePanel, kPyMethVarArgs, nullptr},
     {"command", NativeCommand, kPyMethVarArgs, nullptr},
@@ -437,26 +555,44 @@ PyMethodDef g_nativeMethods[] = {
     {"ui_text_at", NativeUiTextAt, kPyMethVarArgs, nullptr},
     {"ui_image", NativeUiImage, kPyMethVarArgs, nullptr},
     {"ui_viewport_3d", NativeUiViewport3D, kPyMethVarArgs, nullptr},
+    {"ui_text_colored", NativeUiTextColored, kPyMethVarArgs, nullptr},
+    {"ui_selectable", NativeUiSelectable, kPyMethVarArgs, nullptr},
+    {"ui_cursor_screen_pos", NativeUiCursorScreenPos, kPyMethVarArgs, nullptr},
+    {"ui_avail_size", NativeUiAvailSize, kPyMethVarArgs, nullptr},
+    {"ui_dummy", NativeUiDummy, kPyMethVarArgs, nullptr},
+    {"ui_is_item_hovered", NativeUiIsItemHovered, kPyMethVarArgs, nullptr},
+    {"ui_push_color", NativeUiPushColor, kPyMethVarArgs, nullptr},
+    {"ui_pop_color", NativeUiPopColor, kPyMethVarArgs, nullptr},
+    {"ui_code_view", NativeUiCodeView, kPyMethVarArgs, nullptr},
+    {"ui_diff_view", NativeUiDiffView, kPyMethVarArgs, nullptr},
     {"ui_begin_child", NativeUiBeginChild, kPyMethVarArgs, nullptr},
     {"ui_end_child", NativeUiEndChild, kPyMethVarArgs, nullptr},
 };
 
+std::filesystem::path g_runtimeDir;
+
 bool LoadLibrarySymbols(std::string& error) {
 #if !defined(_WIN32)
-    const char* candidates[] = {
+    std::vector<std::string> candidates;
+    if (!g_runtimeDir.empty()) {
+        candidates.push_back((g_runtimeDir / "libpython3.14.dylib").string());
+        candidates.push_back((g_runtimeDir / "libpython3.14.so.1.0").string());
+        candidates.push_back((g_runtimeDir / "libpython3.14.so").string());
+        candidates.push_back((g_runtimeDir / "libpython3.13.so.1.0").string());
+        candidates.push_back((g_runtimeDir / "libpython3.12.so.1.0").string());
+    }
 #if defined(__APPLE__)
-        "libpython3.14.dylib",
-        "/opt/homebrew/opt/python@3.14/Frameworks/Python.framework/Versions/3.14/Python",
-        "/usr/local/lib/libpython3.14.dylib",
+    candidates.push_back("libpython3.14.dylib");
+    candidates.push_back("/opt/homebrew/opt/python@3.14/Frameworks/Python.framework/Versions/3.14/Python");
+    candidates.push_back("/usr/local/lib/libpython3.14.dylib");
 #else
-        "libpython3.14.so.1.0",
-        "libpython3.14.so",
-        "libpython3.13.so.1.0",
-        "libpython3.12.so.1.0",
+    candidates.push_back("libpython3.14.so.1.0");
+    candidates.push_back("libpython3.14.so");
+    candidates.push_back("libpython3.13.so.1.0");
+    candidates.push_back("libpython3.12.so.1.0");
 #endif
-    };
-    for (const char* name : candidates) {
-        g_libHandle = dlopen(name, RTLD_NOW | RTLD_GLOBAL);
+    for (const std::string& name : candidates) {
+        g_libHandle = dlopen(name.c_str(), RTLD_NOW | RTLD_GLOBAL);
         if (g_libHandle) break;
     }
     if (!g_libHandle) {
@@ -468,10 +604,18 @@ bool LoadLibrarySymbols(std::string& error) {
         return ptr != nullptr;
     };
 #else
-    HMODULE mod = LoadLibraryW(L"python314.dll");
+    HMODULE mod = nullptr;
+    if (!g_runtimeDir.empty()) {
+        for (const wchar_t* dll : {L"python314.dll", L"python313.dll", L"python312.dll"}) {
+            const std::filesystem::path bundled = g_runtimeDir / dll;
+            mod = LoadLibraryExW(bundled.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+            if (mod) break;
+        }
+    }
+    if (!mod) mod = LoadLibraryW(L"python314.dll");
     if (!mod) mod = LoadLibraryW(L"python313.dll");
     if (!mod) {
-        error = "Could not load python314.dll or python313.dll";
+        error = "Could not load python314.dll or python313.dll (checked python/runtime/ and PATH)";
         return false;
     }
     g_libHandle = mod;
@@ -642,13 +786,18 @@ ModHost::~ModHost() { Stop(); }
 void ModHost::Configure(const std::filesystem::path& modsDir,
                         const std::filesystem::path& sdkDir,
                         OperationCaller caller,
-                        LogCallback logger) {
+                        LogCallback logger,
+                        const std::filesystem::path& globalModsDir,
+                        const std::filesystem::path& runtimeDir) {
     m_modsDir = modsDir;
+    m_globalModsDir = globalModsDir;
+    m_runtimeDir = runtimeDir;
     m_sdkDir = sdkDir;
     m_caller = std::move(caller);
     m_logger = std::move(logger);
     g_caller = m_caller;
     g_logger = m_logger;
+    g_runtimeDir = m_runtimeDir;
 }
 
 bool ModHost::Start(std::string& error) {
@@ -718,21 +867,24 @@ void ModHost::Tick() {
     m_lastScan = now;
 
     std::error_code ec;
-    if (!std::filesystem::is_directory(m_modsDir, ec)) return;
-
-    for (const auto& entry : std::filesystem::directory_iterator(m_modsDir, ec)) {
-        if (!entry.is_regular_file() || entry.path().extension() != ".py") continue;
-        const std::string name = entry.path().stem().string();
-        if (name.empty() || name[0] == '_') continue;
-        const auto mtime = entry.last_write_time(ec);
-        LiveMod* existing = FindMod(name);
-        if (!existing || existing->mtime != mtime) {
-            std::string err;
-            p_PyEval_RestoreThread(g_mainThread);
-            LoadModFile(entry.path(), err);
-            g_mainThread = p_PyEval_SaveThread();
+    auto scanDir = [&](const std::filesystem::path& dir) {
+        if (dir.empty() || !std::filesystem::is_directory(dir, ec)) return;
+        for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+            if (!entry.is_regular_file() || entry.path().extension() != ".py") continue;
+            const std::string name = entry.path().stem().string();
+            if (name.empty() || name[0] == '_') continue;
+            const auto mtime = entry.last_write_time(ec);
+            LiveMod* existing = FindMod(name);
+            if (!existing || existing->mtime != mtime) {
+                std::string err;
+                p_PyEval_RestoreThread(g_mainThread);
+                LoadModFile(entry.path(), err);
+                g_mainThread = p_PyEval_SaveThread();
+            }
         }
-    }
+    };
+    scanDir(m_globalModsDir);
+    scanDir(m_modsDir);
 }
 
 void ModHost::DrawPanels() {
@@ -844,12 +996,14 @@ void ModHost::EmitEvent(const std::string& event, const Json& payload) {
 void ModHost::ReloadAll() {
     if (!m_ready) return;
     std::error_code ec;
-    if (!std::filesystem::is_directory(m_modsDir, ec)) return;
     p_PyEval_RestoreThread(g_mainThread);
-    for (const auto& entry : std::filesystem::directory_iterator(m_modsDir, ec)) {
-        if (!entry.is_regular_file() || entry.path().extension() != ".py") continue;
-        std::string err;
-        LoadModFile(entry.path(), err);
+    for (const std::filesystem::path& dir : {m_globalModsDir, m_modsDir}) {
+        if (dir.empty() || !std::filesystem::is_directory(dir, ec)) continue;
+        for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+            if (!entry.is_regular_file() || entry.path().extension() != ".py") continue;
+            std::string err;
+            LoadModFile(entry.path(), err);
+        }
     }
     g_mainThread = p_PyEval_SaveThread();
 }

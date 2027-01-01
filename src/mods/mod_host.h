@@ -44,7 +44,9 @@ public:
     void Configure(const std::filesystem::path& modsDir,
                    const std::filesystem::path& sdkDir,
                    OperationCaller caller,
-                   LogCallback logger);
+                   LogCallback logger,
+                   const std::filesystem::path& globalModsDir = {},
+                   const std::filesystem::path& runtimeDir = {});
 
     bool Start(std::string& error);
     void Stop();
@@ -72,6 +74,8 @@ public:
 
 private:
     std::filesystem::path m_modsDir;
+    std::filesystem::path m_globalModsDir;
+    std::filesystem::path m_runtimeDir;
     std::filesystem::path m_sdkDir;
     OperationCaller m_caller;
     LogCallback m_logger;
