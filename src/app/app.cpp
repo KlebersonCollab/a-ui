@@ -192,10 +192,54 @@ std::string Base64Encode(const std::vector<uint8_t>& data) {
 
 } // namespace
 
+AppManifest LoadAppManifest(const std::filesystem::path& appDir) {
+    AppManifest m;
+    const std::filesystem::path path = appDir / "app.json";
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec)) return m;
+    std::ifstream in(path);
+    if (!in) return m;
+    try {
+        const Json j = Json::parse(in);
+        if (!j.is_object()) return m;
+        m.loaded = true;
+        m.offerRegister = false; // Standalone packaged apps shouldn't prompt to register A-UI globally.
+        if (j.contains("name") && j["name"].is_string() && !j["name"].get<std::string>().empty()) {
+            m.name = j["name"].get<std::string>();
+        }
+        if (j.contains("icon") && j["icon"].is_string()) m.icon = j["icon"].get<std::string>();
+        if (j.contains("workspace") && j["workspace"].is_string()) m.workspace = j["workspace"].get<std::string>();
+        if (j.contains("accent") && j["accent"].is_string()) m.accent = j["accent"].get<std::string>();
+        if (j.contains("githubRepo") && j["githubRepo"].is_string()) m.githubRepo = j["githubRepo"].get<std::string>();
+        if (j.contains("width") && j["width"].is_number_integer()) m.width = std::max(320, j["width"].get<int>());
+        if (j.contains("height") && j["height"].is_number_integer()) m.height = std::max(240, j["height"].get<int>());
+        if (j.contains("showChat") && j["showChat"].is_boolean()) m.showChat = j["showChat"].get<bool>();
+        if (j.contains("showWorkbench") && j["showWorkbench"].is_boolean()) m.showWorkbench = j["showWorkbench"].get<bool>();
+        if (j.contains("showMenuBar") && j["showMenuBar"].is_boolean()) m.showMenuBar = j["showMenuBar"].get<bool>();
+        if (j.contains("enableAgent") && j["enableAgent"].is_boolean()) m.enableAgent = j["enableAgent"].get<bool>();
+        if (j.contains("offerRegister") && j["offerRegister"].is_boolean()) m.offerRegister = j["offerRegister"].get<bool>();
+    } catch (...) {
+        // Ignore malformed app.json and run with default workbench settings.
+    }
+    return m;
+}
+
 App::App(RuntimeOptions options) : m_options(std::move(options)) {
     std::error_code ec;
     std::filesystem::create_directories(m_options.workspace / "mods", ec);
     std::filesystem::create_directories(m_options.workspace / "services", ec);
+
+    if (!m_options.manifest.accent.empty()) {
+        ParseHexColor(m_options.manifest.accent, m_theme.accent);
+    }
+    if (!m_options.manifest.githubRepo.empty()) {
+        m_githubRepo = m_options.manifest.githubRepo;
+    }
+    if (!m_options.manifest.showWorkbench) {
+        m_showRegistry = false;
+        m_showServices = false;
+        m_showMods = false;
+    }
 
     m_messages.push_back({
         "system",
@@ -207,7 +251,7 @@ App::App(RuntimeOptions options) : m_options(std::move(options)) {
     RegisterCoreOperations();
     LoadState();
     LoadCustomProviders();
-    if (!m_dismissedRegisterForever && !IsRegisteredOnSystem()) {
+    if (m_options.manifest.offerRegister && !m_dismissedRegisterForever && !IsRegisteredOnSystem()) {
         m_showRegisterOffer = true;
     }
     if (!m_options.exePath.empty()) {
@@ -629,7 +673,9 @@ void App::StartRuntimeServices() {
     m_services.LoadAll();
 
     // 4. Connect default ACP agent with auto-injected A-UI MCP server.
-    ConnectActiveProvider();
+    if (m_options.manifest.enableAgent) {
+        ConnectActiveProvider();
+    }
 }
 
 void App::ConnectActiveProvider() {
@@ -1103,6 +1149,14 @@ void App::RegisterCoreOperations() {
                 {"mcpSocket", app.SocketPath()},
                 {"pythonModsReady", app.Mods().IsReady()},
                 {"serviceCount", app.Services().All().size()},
+                {"manifest", {
+                    {"loaded", app.Options().manifest.loaded},
+                    {"name", app.Options().manifest.name},
+                    {"showChat", app.Options().manifest.showChat},
+                    {"showWorkbench", app.Options().manifest.showWorkbench},
+                    {"showMenuBar", app.Options().manifest.showMenuBar},
+                    {"enableAgent", app.Options().manifest.enableAgent},
+                }},
             };
         },
     });
@@ -1364,6 +1418,56 @@ void App::RegisterCoreOperations() {
             const int rc = std::system(cmd.c_str());
             app.Mods().ReloadAll();
             return {{"ok", rc == 0}, {"workspace", ws}};
+        },
+    });
+
+    m_registry.Register({
+        "workspace.build",
+        "Package the current workspace into a standalone distributable app folder (runtime + app/ + app.json) and optional archive.",
+        {
+            {"type", "object"},
+            {"properties", {
+                {"name", {{"type", "string"}, {"description", "App name (defaults to workspace folder name)"}}},
+                {"outDir", {{"type", "string"}, {"description", "Output directory (defaults to <workspace>/dist/<name>-<targetOs>)"}}},
+                {"targetOs", {{"type", "string"}, {"enum", Json::array({"current", "linux-x64", "windows-x64", "macos-arm64"})}, {"description", "Target OS runtime template (default: current)"}}},
+                {"width", {{"type", "integer"}}},
+                {"height", {{"type", "integer"}}},
+                {"showChat", {{"type", "boolean"}}},
+                {"showWorkbench", {{"type", "boolean"}}},
+                {"showMenuBar", {{"type", "boolean"}}},
+                {"enableAgent", {{"type", "boolean"}}},
+                {"includeData", {{"type", "boolean"}}},
+                {"createArchive", {{"type", "boolean"}}},
+            }},
+            {"additionalProperties", false},
+        },
+        OperationEffect::Changes,
+        [](App& app, const Json& params) -> Json {
+            std::string name = params.value("name", "");
+            if (name.empty() || name == "." || name == "..") {
+                std::error_code wec;
+                const std::filesystem::path absWs = std::filesystem::weakly_canonical(app.Options().workspace, wec);
+                name = (wec || absWs.empty()) ? app.Options().workspace.filename().string() : absWs.filename().string();
+                if (name.empty() || name == "." || name == "..") name = "A-UI-App";
+            }
+            const std::string targetOs = params.value("targetOs", "current");
+            std::filesystem::path outDir = params.value("outDir", "");
+            if (outDir.empty()) {
+                const std::string suffix = (targetOs == "current") ? "" : ("-" + targetOs);
+                outDir = app.Options().workspace / "dist" / (name + suffix);
+            }
+            return app.BuildStandaloneApp(
+                name,
+                outDir,
+                targetOs,
+                params.value("width", 1280),
+                params.value("height", 780),
+                params.value("showChat", false),
+                params.value("showWorkbench", false),
+                params.value("showMenuBar", true),
+                params.value("enableAgent", false),
+                params.value("includeData", false),
+                params.value("createArchive", true));
         },
     });
 
@@ -2252,7 +2356,7 @@ void App::Draw(const char* gpuBackend) {
         SaveState();
     }
     DrawDockspace(gpuBackend);
-    DrawChatPanel(gpuBackend);
+    if (m_options.manifest.showChat) DrawChatPanel(gpuBackend);
     const bool prevReg = m_showRegistry;
     const bool prevSvc = m_showServices;
     const bool prevMod = m_showMods;
@@ -2265,6 +2369,7 @@ void App::Draw(const char* gpuBackend) {
     if (m_showMarketplace) DrawMarketplacePanel();
     m_mods.DrawPanels();
     if (m_showPalette) DrawCommandPalette();
+    if (m_showBuildModal) DrawBuildAppModal();
     if (m_showRegisterOffer) DrawRegisterOffer();
     if (prevReg != m_showRegistry || prevSvc != m_showServices || prevMod != m_showMods || prevTerm != m_showTerminal) {
         SaveState();
@@ -2689,6 +2794,398 @@ void App::DrawTerminalPanel() {
     ImGui::End();
 }
 
+namespace {
+
+bool ShouldSkipBuildEntry(const std::string& name, bool isTopLevel, bool includeData) {
+    if (name == "__pycache__" || name == ".DS_Store") return true;
+    if (name.size() >= 4 && name.compare(name.size() - 4, 4, ".pyc") == 0) return true;
+    if (isTopLevel) {
+        static constexpr const char* kSkipTop[] = {
+            ".git", ".agents", ".specs", ".vscode", ".idea", "chats", "tests",
+            "dist", "node_modules", ".mcp.json", "AGENTS.md", "AGENTS.override.md",
+            "DESIGN.md", "layout.ini", "antigravity_quota.json", "screenshot.png",
+        };
+        for (const char* s : kSkipTop) {
+            if (name == s) return true;
+        }
+        if (name == "data" && !includeData) return true;
+    } else {
+        if (name.rfind("antigravity_quota", 0) == 0 ||
+            name.rfind("antigravity-quota", 0) == 0 ||
+            name.rfind("antigravity_sync", 0) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void CopyFilteredTree(const std::filesystem::path& src,
+                      const std::filesystem::path& dst,
+                      bool isTopLevel,
+                      bool includeData,
+                      int& fileCount) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (!fs::is_directory(src, ec)) return;
+    fs::create_directories(dst, ec);
+    for (const auto& entry : fs::directory_iterator(src, ec)) {
+        const std::string name = entry.path().filename().string();
+        if (ShouldSkipBuildEntry(name, isTopLevel, includeData)) continue;
+        const fs::path target = dst / name;
+        if (entry.is_directory(ec)) {
+            CopyFilteredTree(entry.path(), target, false, includeData, fileCount);
+        } else if (entry.is_regular_file(ec)) {
+            fs::copy_file(entry.path(), target, fs::copy_options::overwrite_existing, ec);
+            if (!ec) ++fileCount;
+        }
+    }
+}
+
+std::string HostOsKey() {
+#if defined(_WIN32)
+    return "windows-x64";
+#elif defined(__APPLE__)
+    return "macos-arm64";
+#else
+    return "linux-x64";
+#endif
+}
+
+std::filesystem::path TemplateCacheDir(const std::string& targetOs) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+#if defined(_WIN32)
+    if (const char* localApp = std::getenv("LOCALAPPDATA")) {
+        return fs::path(localApp) / "A-UI" / "templates" / targetOs;
+    }
+#else
+    if (const char* home = std::getenv("HOME")) {
+        return fs::path(home) / ".cache" / "a-ui" / "templates" / targetOs;
+    }
+#endif
+    return fs::temp_directory_path(ec) / "aui-templates" / targetOs;
+}
+
+bool DownloadRuntimeTemplate(const std::string& targetOs,
+                             const std::filesystem::path& cacheDir,
+                             const std::filesystem::path& bundledPy,
+                             std::string& error) {
+    namespace fs = std::filesystem;
+    const bool isWinTarget = (targetOs == "windows-x64");
+    const std::string expectedExe = isWinTarget ? "aui.exe" : "aui";
+    std::error_code ec;
+    if (fs::is_regular_file(cacheDir / expectedExe, ec)) {
+        return true;
+    }
+
+    const std::string asset =
+        (targetOs == "windows-x64") ? "a-ui-windows-x64.zip" :
+        (targetOs == "macos-arm64") ? "a-ui-macos-arm64.tar.gz" :
+        "a-ui-linux-x64.tar.gz";
+    const std::string url = "https://github.com/KlebersonCollab/a-ui/releases/latest/download/" + asset;
+
+    fs::remove_all(cacheDir, ec);
+    fs::create_directories(cacheDir, ec);
+    const fs::path archivePath = cacheDir / asset;
+
+#if !defined(_WIN32)
+    (void)bundledPy;
+    const std::string pyCmd =
+        "python3 - <<'PY'\n"
+        "import urllib.request, zipfile, tarfile, os\n"
+        "url = " + Json(url).dump() + "\n"
+        "arc = " + Json(archivePath.string()).dump() + "\n"
+        "dst = " + Json(cacheDir.string()).dump() + "\n"
+        "req = urllib.request.Request(url, headers={'User-Agent': 'a-ui'})\n"
+        "open(arc, 'wb').write(urllib.request.urlopen(req, timeout=120).read())\n"
+        "if arc.endswith('.zip'):\n"
+        "    with zipfile.ZipFile(arc, 'r') as zf: zf.extractall(dst)\n"
+        "else:\n"
+        "    with tarfile.open(arc, 'r:gz') as tf: tf.extractall(dst)\n"
+        "os.remove(arc)\n"
+        "PY\n";
+    if (std::system(pyCmd.c_str()) != 0 || !fs::is_regular_file(cacheDir / expectedExe, ec)) {
+        error = "Failed to download runtime template for " + targetOs + " from " + url;
+        return false;
+    }
+    return true;
+#else
+    DWORD exitCode = 1;
+    bool ran = false;
+    if (fs::is_regular_file(bundledPy, ec)) {
+        const fs::path scriptPath = cacheDir / "fetch_template.py";
+        {
+            std::ofstream script(scriptPath, std::ios::trunc);
+            script << "import urllib.request, zipfile, tarfile, os\n"
+                   << "url = " << Json(url).dump() << "\n"
+                   << "arc = " << Json(archivePath.string()).dump() << "\n"
+                   << "dst = " << Json(cacheDir.string()).dump() << "\n"
+                   << "req = urllib.request.Request(url, headers={'User-Agent': 'a-ui'})\n"
+                   << "open(arc, 'wb').write(urllib.request.urlopen(req, timeout=120).read())\n"
+                   << "if arc.endswith('.zip'):\n"
+                   << "    with zipfile.ZipFile(arc, 'r') as zf: zf.extractall(dst)\n"
+                   << "else:\n"
+                   << "    with tarfile.open(arc, 'r:gz') as tf: tf.extractall(dst)\n"
+                   << "os.remove(arc)\n";
+        }
+        const std::string cmd = "\"" + bundledPy.string() + "\" \"" + scriptPath.string() + "\"";
+        ran = RunHiddenProcessWindows(cmd, nullptr, exitCode);
+        fs::remove(scriptPath, ec);
+    } else if (isWinTarget) {
+        const std::string psCmd =
+            "powershell.exe -NoProfile -NonInteractive -Command \""
+            "$ProgressPreference='SilentlyContinue'; "
+            "Invoke-WebRequest -Uri '" + EscapePowerShellSingleQuoted(url) +
+            "' -OutFile '" + EscapePowerShellSingleQuoted(archivePath.string()) + "'; "
+            "Expand-Archive -Path '" + EscapePowerShellSingleQuoted(archivePath.string()) +
+            "' -DestinationPath '" + EscapePowerShellSingleQuoted(cacheDir.string()) + "' -Force; "
+            "Remove-Item '" + EscapePowerShellSingleQuoted(archivePath.string()) + "' -Force\"";
+        ran = RunHiddenProcessWindows(psCmd, nullptr, exitCode);
+    }
+    if (!ran || exitCode != 0 || !fs::is_regular_file(cacheDir / expectedExe, ec)) {
+        error = "Failed to download runtime template for " + targetOs + " from " + url;
+        return false;
+    }
+    return true;
+#endif
+}
+
+} // namespace
+
+Json App::BuildStandaloneApp(const std::string& appName,
+                             const std::filesystem::path& outDir,
+                             const std::string& targetOs,
+                             int width,
+                             int height,
+                             bool showChat,
+                             bool showWorkbench,
+                             bool showMenuBar,
+                             bool enableAgent,
+                             bool includeData,
+                             bool createArchive) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const std::string resolvedOs = (targetOs.empty() || targetOs == "current") ? HostOsKey() : targetOs;
+    const bool isWinTarget = (resolvedOs == "windows-x64");
+    const std::string safeName = appName.empty() ? "A-UI-App" : appName;
+    const fs::path absOut = fs::weakly_canonical(outDir, ec);
+    fs::path targetDir = (absOut.empty() ? outDir : absOut).lexically_normal();
+    if (targetDir.filename().empty() || targetDir.filename() == ".") {
+        targetDir = targetDir.parent_path();
+    }
+
+    // Resolve runtime source directory (local appDir for host OS, or cached GitHub Release template).
+    fs::path runtimeDir = m_options.appDir;
+    if (resolvedOs != HostOsKey()) {
+        runtimeDir = TemplateCacheDir(resolvedOs);
+        std::string dlErr;
+        if (!DownloadRuntimeTemplate(resolvedOs, runtimeDir, FindPythonFile("python/runtime/python.exe"), dlErr)) {
+            return {{"ok", false}, {"error", dlErr}, {"targetOs", resolvedOs}};
+        }
+    }
+
+    fs::remove_all(targetDir, ec);
+    fs::create_directories(targetDir, ec);
+    if (ec) {
+        return {{"ok", false}, {"error", "Failed to create output directory: " + ec.message()}};
+    }
+
+    int copiedFiles = 0;
+
+    auto copyRuntimeFile = [&](const std::string& filename, bool executable) {
+        const fs::path src = runtimeDir / filename;
+        std::error_code fec;
+        if (!fs::is_regular_file(src, fec)) return;
+        const fs::path dst = targetDir / filename;
+        fs::copy_file(src, dst, fs::copy_options::overwrite_existing, fec);
+        if (!fec) {
+            ++copiedFiles;
+#if !defined(_WIN32)
+            if (executable) {
+                fs::permissions(dst, fs::perms::owner_all | fs::perms::group_read | fs::perms::group_exec | fs::perms::others_read | fs::perms::others_exec, fec);
+            }
+#else
+            (void)executable;
+#endif
+        }
+    };
+
+    if (isWinTarget) {
+        copyRuntimeFile("aui.exe", false);
+        copyRuntimeFile("aui-update.exe", false);
+        copyRuntimeFile("SDL3.dll", false);
+    } else {
+        copyRuntimeFile("aui", true);
+        copyRuntimeFile("aui-update", true);
+    }
+    CopyFilteredTree(runtimeDir / "python", targetDir / "python", false, true, copiedFiles);
+    CopyFilteredTree(runtimeDir / "assets", targetDir / "assets", false, true, copiedFiles);
+
+    // Copy workspace contents (mods, services, custom Python packages, state.json, optional data/) into app/
+    const fs::path appContentDir = targetDir / "app";
+    CopyFilteredTree(m_options.workspace, appContentDir, true, includeData, copiedFiles);
+
+    // Emit standalone app.json manifest
+    char accentHex[10] = {};
+    std::snprintf(accentHex, sizeof(accentHex), "#%02x%02x%02x",
+                  static_cast<int>(m_theme.accent[0] * 255.0f + 0.5f),
+                  static_cast<int>(m_theme.accent[1] * 255.0f + 0.5f),
+                  static_cast<int>(m_theme.accent[2] * 255.0f + 0.5f));
+    const Json manifest = {
+        {"name", safeName},
+        {"workspace", "app"},
+        {"width", std::max(320, width)},
+        {"height", std::max(240, height)},
+        {"accent", std::string(accentHex)},
+        {"showChat", showChat},
+        {"showWorkbench", showWorkbench},
+        {"showMenuBar", showMenuBar},
+        {"enableAgent", enableAgent},
+        {"offerRegister", false},
+    };
+    {
+        std::ofstream out(targetDir / "app.json", std::ios::trunc);
+        if (!out) {
+            return {{"ok", false}, {"error", "Failed to write app.json"}};
+        }
+        out << manifest.dump(2) << "\n";
+        ++copiedFiles;
+    }
+
+    std::string archivePath;
+    if (createArchive) {
+        const fs::path parent = targetDir.parent_path();
+        std::string base = targetDir.filename().string();
+        if (base.empty() || base == "." || base == "..") base = safeName;
+        if (isWinTarget) {
+            const fs::path zipPath = parent / (base + ".zip");
+            std::error_code zec;
+            fs::remove(zipPath, zec);
+#if !defined(_WIN32)
+            const std::string pyZip =
+                "python3 - <<'PY'\n"
+                "import shutil\n"
+                "shutil.make_archive(" + Json((parent / base).string()).dump() +
+                ", 'zip', root_dir=" + Json(parent.string()).dump() +
+                ", base_dir=" + Json(base).dump() + ")\n"
+                "PY\n";
+            if (std::system(pyZip.c_str()) == 0 && fs::is_regular_file(zipPath, zec)) {
+                archivePath = zipPath.string();
+            }
+#else
+            DWORD exitCode = 1;
+            const std::string psCmd =
+                "powershell.exe -NoProfile -NonInteractive -Command \""
+                "$ProgressPreference='SilentlyContinue'; "
+                "Compress-Archive -Path '" + EscapePowerShellSingleQuoted(targetDir.string()) +
+                "' -DestinationPath '" + EscapePowerShellSingleQuoted(zipPath.string()) + "' -Force\"";
+            if (RunHiddenProcessWindows(psCmd, nullptr, exitCode) && exitCode == 0) {
+                archivePath = zipPath.string();
+            }
+#endif
+        } else {
+            const fs::path tarPath = parent / (base + ".tar.gz");
+            const std::string cmd = "tar -czf \"" + tarPath.string() + "\" -C \"" + parent.string() + "\" \"" + base + "\"";
+            if (std::system(cmd.c_str()) == 0) {
+                archivePath = tarPath.string();
+            }
+        }
+    }
+
+    return {
+        {"ok", true},
+        {"name", safeName},
+        {"targetOs", resolvedOs},
+        {"outDir", targetDir.string()},
+        {"archivePath", archivePath},
+        {"copiedFiles", copiedFiles},
+    };
+}
+
+void App::DrawBuildAppModal() {
+    if (m_openBuildPopup) {
+        ImGui::OpenPopup("Build Standalone App");
+        m_openBuildPopup = false;
+    }
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(540.0f, 0.0f), ImGuiCond_Appearing);
+    if (ImGui::BeginPopupModal("Build Standalone App", &m_showBuildModal, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextWrapped("Package this workspace with the A-UI runtime and an app.json manifest. Non-host OS targets download and cache the release template automatically.");
+        ImGui::Separator();
+
+        static constexpr const char* kOsLabels[] = {"Current OS (local)", "Linux (x64)", "Windows (x64)", "macOS (arm64)"};
+        static constexpr const char* kOsKeys[] = {"current", "linux-x64", "windows-x64", "macos-arm64"};
+        if (ImGui::Combo("Target OS", &m_buildTargetOs, kOsLabels, 4)) {
+            const std::string key = kOsKeys[m_buildTargetOs];
+            const std::string suffix = (key == "current") ? "" : ("-" + key);
+            m_buildOutDir = (m_options.workspace / "dist" / (m_buildName + suffix)).string();
+        }
+        ImGui::InputText("App Name", &m_buildName);
+        ImGui::InputText("Output Folder", &m_buildOutDir);
+        ImGui::SetNextItemWidth(110.0f);
+        ImGui::InputInt("Width", &m_buildWidth);
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(110.0f);
+        ImGui::InputInt("Height", &m_buildHeight);
+        if (m_buildWidth < 320) m_buildWidth = 320;
+        if (m_buildHeight < 240) m_buildHeight = 240;
+
+        ImGui::Spacing();
+        ImGui::Checkbox("Show Chat panel", &m_buildShowChat);
+        ImGui::Checkbox("Show Workbench panels (Registry / Services / Mods)", &m_buildShowWorkbench);
+        ImGui::Checkbox("Show top Menu Bar", &m_buildShowMenuBar);
+        ImGui::Checkbox("Enable ACP Agent on startup", &m_buildEnableAgent);
+        ImGui::Checkbox("Include data/ folder (personal DB & cache)", &m_buildIncludeData);
+        ImGui::Checkbox("Create distribution archive (.zip for Windows, .tar.gz for Unix)", &m_buildArchive);
+
+        if (!m_buildStatus.empty()) {
+            ImGui::Spacing();
+            const ImVec4 col = m_buildStatusOk
+                ? ImVec4(0.30f, 0.85f, 0.55f, 1.0f)
+                : ImVec4(0.95f, 0.40f, 0.40f, 1.0f);
+            ImGui::PushStyleColor(ImGuiCol_Text, col);
+            ImGui::TextWrapped("%s", m_buildStatus.c_str());
+            ImGui::PopStyleColor();
+        }
+
+        ImGui::Spacing();
+        ImGui::Separator();
+        if (ImGui::Button("Build", ImVec2(120.0f, 0.0f))) {
+            const Json res = BuildStandaloneApp(
+                m_buildName,
+                m_buildOutDir,
+                kOsKeys[m_buildTargetOs],
+                m_buildWidth,
+                m_buildHeight,
+                m_buildShowChat,
+                m_buildShowWorkbench,
+                m_buildShowMenuBar,
+                m_buildEnableAgent,
+                m_buildIncludeData,
+                m_buildArchive);
+            m_buildStatusOk = res.value("ok", false);
+            if (m_buildStatusOk) {
+                const std::string arch = res.value("archivePath", "");
+                m_buildStatus = "[" + res.value("targetOs", "") + "] Built " +
+                                std::to_string(res.value("copiedFiles", 0)) +
+                                " files -> " + res.value("outDir", "");
+                if (!arch.empty()) m_buildStatus += "\nArchive: " + arch;
+                m_messages.push_back({"system", "[build] " + m_buildStatus});
+                m_scrollToBottom = true;
+            } else {
+                m_buildStatus = "Build failed: " + res.value("error", "unknown error");
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Close", ImVec2(100.0f, 0.0f))) {
+            m_showBuildModal = false;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+}
+
 void App::DrawSettingsPanel() {
     static std::string selected = "Appearance";
     ImGui::SetNextWindowSize(ImVec2(640.0f, 440.0f), ImGuiCond_FirstUseEver);
@@ -2819,10 +3316,13 @@ void App::DrawDockspace(const char*) {
     ImGui::SetNextWindowSize(viewport->WorkSize);
     ImGui::SetNextWindowViewport(viewport->ID);
 
-    ImGuiWindowFlags flags = ImGuiWindowFlags_MenuBar | ImGuiWindowFlags_NoDocking |
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoDocking |
                              ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse |
                              ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
                              ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoNavFocus;
+    if (m_options.manifest.showMenuBar) {
+        flags |= ImGuiWindowFlags_MenuBar;
+    }
 
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
@@ -2830,8 +3330,8 @@ void App::DrawDockspace(const char*) {
     ImGui::Begin("AUI_DockHost", nullptr, flags);
     ImGui::PopStyleVar(3);
 
-    if (ImGui::BeginMenuBar()) {
-        ImGui::TextColored(ImVec4(m_theme.accent[0], m_theme.accent[1], m_theme.accent[2], 1.0f), "A-UI");
+    if (m_options.manifest.showMenuBar && ImGui::BeginMenuBar()) {
+        ImGui::TextColored(ImVec4(m_theme.accent[0], m_theme.accent[1], m_theme.accent[2], 1.0f), "%s", m_options.manifest.name.c_str());
         ImGui::Separator();
         if (ImGui::BeginMenu("Panels")) {
             if (ImGui::MenuItem("Operation Registry", nullptr, &m_showRegistry)) SaveState();
@@ -2939,6 +3439,21 @@ void App::DrawDockspace(const char*) {
             ImGui::EndMenu();
         }
         if (ImGui::BeginMenu("Workspace")) {
+            if (ImGui::MenuItem("Build Standalone App...")) {
+                if (m_buildName.empty() || m_buildName == "." || m_buildName == "..") {
+                    std::error_code wec;
+                    const std::filesystem::path absWs = std::filesystem::weakly_canonical(m_options.workspace, wec);
+                    m_buildName = (wec || absWs.empty()) ? m_options.workspace.filename().string() : absWs.filename().string();
+                    if (m_buildName.empty() || m_buildName == "." || m_buildName == "..") m_buildName = "A-UI-App";
+                }
+                if (m_buildOutDir.empty()) {
+                    m_buildOutDir = (m_options.workspace / "dist" / m_buildName).string();
+                }
+                m_buildStatus.clear();
+                m_showBuildModal = true;
+                m_openBuildPopup = true;
+            }
+            ImGui::Separator();
             if (ImGui::MenuItem("Git Snapshot")) {
                 const Json res = m_registry.Call(*this, "workspace.snapshot", {{"message", "Manual snapshot"}});
                 m_messages.push_back({"system", res.value("ok", false) ? "Workspace snapshot saved." : "Snapshot failed (nothing to commit or git missing)."});
@@ -3076,13 +3591,31 @@ void App::DrawDockspace(const char*) {
     }
 
     const ImGuiID dockId = ImGui::GetID("AUI_MainDockspace");
-    ImGui::DockSpace(dockId, ImVec2(0.0f, 0.0f));
+    const bool standaloneAppOnly = m_options.manifest.loaded && !m_options.manifest.showChat && !m_options.manifest.showWorkbench;
+    const ImGuiDockNodeFlags dockFlags = standaloneAppOnly
+        ? ImGuiDockNodeFlags_AutoHideTabBar
+        : ImGuiDockNodeFlags_None;
+    ImGui::DockSpace(dockId, ImVec2(0.0f, 0.0f), dockFlags);
 
     if (m_firstLayout) {
-        m_firstLayout = false;
         std::error_code ec;
         const bool hasSavedLayout = std::filesystem::is_regular_file(m_options.workspace / "layout.ini", ec);
-        if (!hasSavedLayout) {
+        if (hasSavedLayout) {
+            m_firstLayout = false;
+        } else if (standaloneAppOnly) {
+            const auto winIds = m_mods.PanelWindowIds();
+            if (!winIds.empty()) {
+                m_firstLayout = false;
+                ImGui::DockBuilderRemoveNode(dockId);
+                ImGui::DockBuilderAddNode(dockId, static_cast<ImGuiDockNodeFlags>(ImGuiDockNodeFlags_DockSpace) | ImGuiDockNodeFlags_AutoHideTabBar);
+                ImGui::DockBuilderSetNodeSize(dockId, viewport->WorkSize);
+                for (const std::string& winId : winIds) {
+                    ImGui::DockBuilderDockWindow(winId.c_str(), dockId);
+                }
+                ImGui::DockBuilderFinish(dockId);
+            }
+        } else {
+            m_firstLayout = false;
             ImGui::DockBuilderRemoveNode(dockId);
             ImGui::DockBuilderAddNode(dockId, ImGuiDockNodeFlags_DockSpace);
             ImGui::DockBuilderSetNodeSize(dockId, viewport->WorkSize);
@@ -3093,7 +3626,7 @@ void App::DrawDockspace(const char*) {
             ImGui::DockBuilderSplitNode(dockId, ImGuiDir_Right, 0.34f, &rightId, &leftId);
             ImGui::DockBuilderSplitNode(rightId, ImGuiDir_Down, 0.45f, &bottomRightId, &rightId);
 
-            ImGui::DockBuilderDockWindow("Chat", leftId);
+            if (m_options.manifest.showChat) ImGui::DockBuilderDockWindow("Chat", leftId);
             ImGui::DockBuilderDockWindow("Operation Registry", rightId);
             ImGui::DockBuilderDockWindow("Mods (Python)", bottomRightId);
             ImGui::DockBuilderDockWindow("Services", bottomRightId);

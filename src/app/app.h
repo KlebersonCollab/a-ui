@@ -25,12 +25,31 @@ struct PermissionPrompt {
     bool resolved = false;
 };
 
+struct AppManifest {
+    bool loaded = false;
+    std::string name = "A-UI";
+    std::string icon;
+    std::string workspace;
+    std::string accent;
+    std::string githubRepo;
+    int width = 1280;
+    int height = 780;
+    bool showChat = true;
+    bool showWorkbench = true;
+    bool showMenuBar = true;
+    bool enableAgent = true;
+    bool offerRegister = true;
+};
+
 struct RuntimeOptions {
     std::filesystem::path workspace = "workspace";
     std::filesystem::path appDir = ".";
     std::filesystem::path exePath;
     bool safeMode = false;
+    AppManifest manifest;
 };
+
+AppManifest LoadAppManifest(const std::filesystem::path& appDir);
 
 class App {
 public:
@@ -71,6 +90,18 @@ private:
     std::string ChatTitleOf(const std::string& chatId) const;
     void DrawCommandPalette();
     void DrawSettingsPanel();
+    void DrawBuildAppModal();
+    Json BuildStandaloneApp(const std::string& appName,
+                            const std::filesystem::path& outDir,
+                            const std::string& targetOs,
+                            int width,
+                            int height,
+                            bool showChat,
+                            bool showWorkbench,
+                            bool showMenuBar,
+                            bool enableAgent,
+                            bool includeData,
+                            bool createArchive);
     void DrawTerminalPanel();
     void DrawMarketplacePanel();
     void DrawRegisterOffer();
@@ -126,6 +157,21 @@ private:
     bool m_savedBypass = false;
     bool m_showPalette = false;
     bool m_showSettings = false;
+    bool m_showBuildModal = false;
+    bool m_openBuildPopup = false;
+    std::string m_buildName;
+    std::string m_buildOutDir;
+    int m_buildTargetOs = 0; // 0 = current, 1 = linux-x64, 2 = windows-x64, 3 = macos-arm64
+    int m_buildWidth = 1280;
+    int m_buildHeight = 780;
+    bool m_buildShowChat = false;
+    bool m_buildShowWorkbench = false;
+    bool m_buildShowMenuBar = true;
+    bool m_buildEnableAgent = false;
+    bool m_buildIncludeData = false;
+    bool m_buildArchive = true;
+    std::string m_buildStatus;
+    bool m_buildStatusOk = false;
     bool m_showTerminal = false;
     bool m_showMarketplace = false;
     bool m_showRegisterOffer = false;

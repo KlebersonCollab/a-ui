@@ -121,6 +121,7 @@ int main(int argc, char** argv) {
     aui::RuntimeOptions options;
     bool printOperations = false;
     bool headless = false;
+    bool explicitWorkspace = false;
 
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
@@ -139,6 +140,7 @@ int main(int argc, char** argv) {
             headless = true;
         } else if (!arg.starts_with("-")) {
             options.workspace = arg;
+            explicitWorkspace = true;
         }
     }
 
@@ -146,6 +148,19 @@ int main(int argc, char** argv) {
     if (!exePath.empty()) {
         options.exePath = exePath;
         options.appDir = exePath.parent_path();
+    }
+
+    options.manifest = aui::LoadAppManifest(options.appDir);
+    if (options.manifest.loaded && !explicitWorkspace && !options.manifest.workspace.empty()) {
+        const std::filesystem::path ws(options.manifest.workspace);
+        options.workspace = ws.is_absolute() ? ws : (options.appDir / ws);
+    }
+    {
+        std::error_code wsEc;
+        const std::filesystem::path absWs = std::filesystem::weakly_canonical(options.workspace, wsEc);
+        if (!wsEc && !absWs.empty()) {
+            options.workspace = absWs;
+        }
     }
 
     aui::App app(options);
@@ -167,8 +182,13 @@ int main(int argc, char** argv) {
 
     aui::GpuWindow* window = aui::CreateGpuWindow();
     std::string error;
+    std::string iconPath;
+    if (!options.manifest.icon.empty()) {
+        const std::filesystem::path ip(options.manifest.icon);
+        iconPath = (ip.is_absolute() ? ip : (options.appDir / ip)).string();
+    }
     const std::string iniPath = (options.workspace / "layout.ini").string();
-    if (!window->Open({"A-UI", 1280, 780, iniPath}, error)) {
+    if (!window->Open({options.manifest.name, options.manifest.width, options.manifest.height, iniPath, iconPath}, error)) {
         std::cerr << error << "\n";
         return 1;
     }

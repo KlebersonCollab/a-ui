@@ -58,6 +58,8 @@ public:
     void DrawPanels();
     /// Lists all mod panels (title + open flag) for the Panels menu so none can ever be lost.
     std::vector<std::pair<std::string, bool*>> PanelToggles();
+    /// Lists the exact ImGui window IDs (`title###mod_<name>_<title>`) for DockBuilder.
+    std::vector<std::string> PanelWindowIds() const;
     /// Applies persisted panel open/closed state (title -> open) to newly loaded and active mod panels.
     void SetPanelStates(const Json& states);
     Json GetPanelStates() const;

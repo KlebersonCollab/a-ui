@@ -74,6 +74,9 @@ public:
                 candidates.insert(candidates.begin(), baseDir / "assets/icon.jpg");
                 candidates.insert(candidates.begin(), baseDir / "assets/icon.png");
             }
+            if (!config.iconPath.empty()) {
+                candidates.insert(candidates.begin(), std::filesystem::path(config.iconPath));
+            }
             for (const auto& iconPath : candidates) {
                 std::error_code ec;
                 if (!std::filesystem::is_regular_file(iconPath, ec)) continue;

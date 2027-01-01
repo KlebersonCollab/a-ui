@@ -114,6 +114,7 @@ RULES:
 - NEVER block inside draw_fn() (no subprocess.run, no network I/O, no time.sleep). The watchdog interrupts calls >1.5s.
 - For polling, crons, HTTP backends, or shell commands (like checking quotas), ALWAYS register the worker with `service_create` (which writes the required `<name>.json` manifest in `workspace/services/` — dropping only a `.py` file will NOT be discovered). Write its result to a JSON file in workspace/, and read that file in the mod (throttled with time.time()).
 - Global directories: `~/.config/a-ui/{mods,services,config.json}` (Windows: `%APPDATA%/A-UI/`). Local `workspace/{mods,services}/` take precedence; `githubRepo`, `autoCheckUpdates`, and `dismissedRegister` persist globally in `config.json`.
+- Standalone packaging (`app.json` beside the `aui` executable): optional manifest fields `name`, `icon`, `workspace`, `width`, `height`, `accent`, `githubRepo`, `showChat`, `showWorkbench`, `showMenuBar`, `enableAgent`, `offerRegister` (reported via `app.status` -> `manifest`). Use `workspace_build(targetOs="current"|"linux-x64"|"windows-x64"|"macos-arm64", ...)` (or Workspace -> Build Standalone App...) to package the current workspace + runtime template + `app.json` into a distributable folder and optional `.zip`/`.tar.gz` archive.
 - Use `registry_list` to discover all operations, `mod_list` to verify mods loaded without errors, and `service_list` / `service_logs` to verify services.
 - Note: use exact MCP tool names with underscores (e.g. `mod_write`, `service_create`, `ui_theme_set_accent`)."""
 

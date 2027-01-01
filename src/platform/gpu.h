@@ -11,6 +11,7 @@ struct WindowConfig {
     int width = 1280;
     int height = 780;
     std::string iniPath = "workspace/layout.ini";
+    std::string iconPath;
 };
 
 struct ClearColor {

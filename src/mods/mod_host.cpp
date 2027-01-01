@@ -1764,6 +1764,16 @@ std::vector<std::pair<std::string, bool*>> ModHost::PanelToggles() {
     return out;
 }
 
+std::vector<std::string> ModHost::PanelWindowIds() const {
+    std::vector<std::string> out;
+    for (const LiveMod& mod : g_mods) {
+        for (const LivePanel& panel : mod.panels) {
+            out.push_back(panel.title + "###mod_" + mod.name + "_" + panel.title);
+        }
+    }
+    return out;
+}
+
 void ModHost::SetPanelStates(const Json& states) {
     if (!states.is_object()) return;
     for (const auto& [title, val] : states.items()) {
