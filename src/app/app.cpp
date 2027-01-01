@@ -219,6 +219,8 @@ AppManifest LoadAppManifest(const std::filesystem::path& appDir) {
         if (j.contains("showMenuBar") && j["showMenuBar"].is_boolean()) m.showMenuBar = j["showMenuBar"].get<bool>();
         if (j.contains("showSidebar") && j["showSidebar"].is_boolean()) m.showSidebar = j["showSidebar"].get<bool>();
         else if (!m.showWorkbench) m.showSidebar = false;
+        if (j.contains("includeGlobals") && j["includeGlobals"].is_boolean()) m.includeGlobals = j["includeGlobals"].get<bool>();
+        else if (!m.showWorkbench) m.includeGlobals = false;
         if (j.contains("enableAgent") && j["enableAgent"].is_boolean()) m.enableAgent = j["enableAgent"].get<bool>();
         if (j.contains("offerRegister") && j["offerRegister"].is_boolean()) m.offerRegister = j["offerRegister"].get<bool>();
     } catch (...) {
@@ -648,14 +650,16 @@ void App::StartRuntimeServices() {
     // 2. Embedded Python 3.14 mods host (bundled python/runtime/ first, then system libpython).
     // Supports both global mods (~/.config/a-ui/mods or %APPDATA%/A-UI/mods) and local workspace/mods/.
     std::filesystem::path globalModsDir;
+    if (m_options.manifest.includeGlobals) {
 #if defined(_WIN32)
-    if (const char* appData = std::getenv("APPDATA")) globalModsDir = std::filesystem::path(appData) / "A-UI" / "mods";
+        if (const char* appData = std::getenv("APPDATA")) globalModsDir = std::filesystem::path(appData) / "A-UI" / "mods";
 #else
-    if (const char* home = std::getenv("HOME")) globalModsDir = std::filesystem::path(home) / ".config" / "a-ui" / "mods";
+        if (const char* home = std::getenv("HOME")) globalModsDir = std::filesystem::path(home) / ".config" / "a-ui" / "mods";
 #endif
-    if (!globalModsDir.empty()) {
-        std::error_code gec;
-        std::filesystem::create_directories(globalModsDir, gec);
+        if (!globalModsDir.empty()) {
+            std::error_code gec;
+            std::filesystem::create_directories(globalModsDir, gec);
+        }
     }
 
     m_mods.Configure(
@@ -675,7 +679,7 @@ void App::StartRuntimeServices() {
 
     // 3. Isolated background services supervisor (crons / daemons).
     // Supports both local workspace/services/ and global ~/.config/a-ui/services/.
-    const std::filesystem::path globalServicesDir = GlobalConfigDir().empty()
+    const std::filesystem::path globalServicesDir = (!m_options.manifest.includeGlobals || GlobalConfigDir().empty())
         ? std::filesystem::path{}
         : (GlobalConfigDir() / "services");
     m_services.Configure(m_options.workspace / "services", globalServicesDir, FindPythonFile("python/runtime/python.exe"));
@@ -1450,6 +1454,7 @@ void App::RegisterCoreOperations() {
                 {"enableAgent", {{"type", "boolean"}}},
                 {"includeData", {{"type", "boolean"}}},
                 {"createArchive", {{"type", "boolean"}}},
+                {"mods", {{"type", "array"}, {"items", {{"type", "string"}}}, {"description", "Optional list of mod filenames (without .py) to include"}}},
             }},
             {"additionalProperties", false},
         },
@@ -1468,6 +1473,12 @@ void App::RegisterCoreOperations() {
                 const std::string suffix = (targetOs == "current") ? "" : ("-" + targetOs);
                 outDir = app.Options().workspace / "dist" / (name + suffix);
             }
+            std::vector<std::string> selectedMods;
+            if (params.contains("mods") && params["mods"].is_array()) {
+                for (const Json& m : params["mods"]) {
+                    if (m.is_string()) selectedMods.push_back(m.get<std::string>());
+                }
+            }
             return app.BuildStandaloneApp(
                 name,
                 outDir,
@@ -1481,7 +1492,8 @@ void App::RegisterCoreOperations() {
                 params.value("showSidebar", false),
                 params.value("enableAgent", false),
                 params.value("includeData", false),
-                params.value("createArchive", true));
+                params.value("createArchive", true),
+                selectedMods);
         },
     });
 
@@ -3171,7 +3183,8 @@ Json App::BuildStandaloneApp(const std::string& appName,
                              bool showSidebar,
                              bool enableAgent,
                              bool includeData,
-                             bool createArchive) {
+                             bool createArchive,
+                             const std::vector<std::string>& selectedMods) {
     namespace fs = std::filesystem;
     std::error_code ec;
     const std::string resolvedOs = (targetOs.empty() || targetOs == "current") ? HostOsKey() : targetOs;
@@ -3234,6 +3247,21 @@ Json App::BuildStandaloneApp(const std::string& appName,
     const fs::path appContentDir = targetDir / "app";
     CopyFilteredTree(m_options.workspace, appContentDir, true, includeData, copiedFiles);
 
+    // If user explicitly picked specific mods, remove unchecked mods from app/mods/.
+    if (!selectedMods.empty()) {
+        const fs::path builtModsDir = appContentDir / "mods";
+        if (fs::is_directory(builtModsDir, ec)) {
+            std::set<std::string> keep(selectedMods.begin(), selectedMods.end());
+            for (const auto& entry : fs::directory_iterator(builtModsDir, ec)) {
+                if (!entry.is_regular_file(ec) || entry.path().extension() != ".py") continue;
+                const std::string stem = entry.path().stem().string();
+                if (!keep.contains(stem)) {
+                    fs::remove(entry.path(), ec);
+                }
+            }
+        }
+    }
+
     // Copy optional icon into app/icon.png
     std::string manifestIcon;
     if (!iconPath.empty()) {
@@ -3265,6 +3293,7 @@ Json App::BuildStandaloneApp(const std::string& appName,
         {"showWorkbench", showWorkbench},
         {"showMenuBar", showMenuBar},
         {"showSidebar", showSidebar},
+        {"includeGlobals", showWorkbench},
         {"enableAgent", enableAgent},
         {"offerRegister", false},
     };
@@ -3367,6 +3396,14 @@ void App::DrawBuildAppModal() {
         ImGui::Checkbox("Include data/ folder (personal DB & cache)", &m_buildIncludeData);
         ImGui::Checkbox("Create distribution archive (.zip for Windows, .tar.gz for Unix)", &m_buildArchive);
 
+        if (!m_buildModChoices.empty()) {
+            ImGui::Spacing();
+            ImGui::TextDisabled("Mods to include (workspace/mods):");
+            for (auto& [modStem, enabled] : m_buildModChoices) {
+                ImGui::Checkbox((modStem + "##bm_" + modStem).c_str(), &enabled);
+            }
+        }
+
         if (!m_buildStatus.empty()) {
             ImGui::Spacing();
             const ImVec4 col = m_buildStatusOk
@@ -3380,6 +3417,10 @@ void App::DrawBuildAppModal() {
         ImGui::Spacing();
         ImGui::Separator();
         if (ImGui::Button("Build", ImVec2(120.0f, 0.0f))) {
+            std::vector<std::string> pickedMods;
+            for (const auto& [modStem, enabled] : m_buildModChoices) {
+                if (enabled) pickedMods.push_back(modStem);
+            }
             const Json res = BuildStandaloneApp(
                 m_buildName,
                 m_buildOutDir,
@@ -3393,7 +3434,8 @@ void App::DrawBuildAppModal() {
                 m_buildShowSidebar,
                 m_buildEnableAgent,
                 m_buildIncludeData,
-                m_buildArchive);
+                m_buildArchive,
+                pickedMods);
             m_buildStatusOk = res.value("ok", false);
             if (m_buildStatusOk) {
                 const std::string arch = res.value("archivePath", "");
@@ -3935,6 +3977,17 @@ void App::DrawDockspace(const char*) {
                 }
                 if (m_buildOutDir.empty()) {
                     m_buildOutDir = (m_options.workspace / "dist" / m_buildName).string();
+                }
+                m_buildModChoices.clear();
+                std::error_code mec;
+                const std::filesystem::path wsMods = m_options.workspace / "mods";
+                if (std::filesystem::is_directory(wsMods, mec)) {
+                    for (const auto& entry : std::filesystem::directory_iterator(wsMods, mec)) {
+                        if (!entry.is_regular_file(mec) || entry.path().extension() != ".py") continue;
+                        const std::string stem = entry.path().stem().string();
+                        const bool defaultOn = (stem.rfind("antigravity_quota", 0) != 0);
+                        m_buildModChoices.emplace_back(stem, defaultOn);
+                    }
                 }
                 m_buildStatus.clear();
                 m_showBuildModal = true;

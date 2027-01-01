@@ -39,6 +39,7 @@ struct AppManifest {
     bool showWorkbench = true;
     bool showMenuBar = true;
     bool showSidebar = true;
+    bool includeGlobals = true;
     bool enableAgent = true;
     bool offerRegister = true;
 };
@@ -124,7 +125,8 @@ private:
                             bool showSidebar,
                             bool enableAgent,
                             bool includeData,
-                            bool createArchive);
+                            bool createArchive,
+                            const std::vector<std::string>& selectedMods = {});
     Json ScaffoldNewApp(const std::string& id,
                         const std::string& title,
                         bool withService,
@@ -203,6 +205,7 @@ private:
     bool m_buildEnableAgent = false;
     bool m_buildIncludeData = false;
     bool m_buildArchive = true;
+    std::vector<std::pair<std::string, bool>> m_buildModChoices;
     std::string m_buildStatus;
     bool m_buildStatusOk = false;
     bool m_showExportMarketModal = false;

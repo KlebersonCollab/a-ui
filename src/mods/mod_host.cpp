@@ -1711,13 +1711,14 @@ void ModHost::DrawPanels(bool frameless) {
     p_PyEval_RestoreThread(g_mainThread);
     for (LiveMod& mod : g_mods) {
         for (LivePanel& panel : mod.panels) {
+            if (frameless) panel.open = true;
             if (!panel.open) continue;
             const std::string winTitle = panel.title + "###mod_" + mod.name + "_" + panel.title;
             if (frameless) {
                 ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
                 ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
             }
-            ImGui::Begin(winTitle.c_str(), &panel.open);
+            ImGui::Begin(winTitle.c_str(), frameless ? nullptr : &panel.open);
             if (frameless) {
                 ImGui::PopStyleVar(2);
             }
