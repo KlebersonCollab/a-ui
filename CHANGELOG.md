@@ -2,6 +2,9 @@
 
 All notable changes to A-UI are documented here.
 
+## [v0.1.10] - 2027-01-01
+- fix(updater): check GitHub latest release via redirect URL instead of rate-limited `api.github.com` endpoint (avoids HTTP 403)
+
 ## [v0.1.9] - 2027-01-01
 - test: add comprehensive Python SDK (99.46% line coverage), MCP/HTTP bridge, CLI & updater integration tests, and C++ unit tests (`zig build test`) (918e7c2)
 - fix(main): flush stdout on headless startup message so piped callers receive it immediately (918e7c2)
