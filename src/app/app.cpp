@@ -1383,7 +1383,13 @@ void App::RegisterCoreOperations() {
             std::error_code ec;
             std::filesystem::create_directories(targetDir, ec);
             const std::filesystem::path dest = targetDir / (name + ".py");
-            const std::string cmd = "python3 -c \"import urllib.request; urllib.request.urlretrieve(" + Json(url).dump() + ", " + Json(dest.string()).dump() + ")\" 2>&1";
+            const std::string cmd =
+                "python3 - <<'PY'\n"
+                "import urllib.request\n"
+                "req = urllib.request.Request(" + Json(url).dump() + ", headers={'User-Agent': 'a-ui'})\n"
+                "data = urllib.request.urlopen(req, timeout=15).read()\n"
+                "open(" + Json(dest.string()).dump() + ", 'wb').write(data)\n"
+                "PY\n";
             if (std::system(cmd.c_str()) != 0) throw std::runtime_error("Failed to download mod from " + url);
             app.Mods().ReloadAll();
             return {{"ok", true}, {"name", name}, {"path", dest.string()}, {"scope", scope}};
@@ -1599,7 +1605,13 @@ void App::DrawMarketplacePanel() {
                 const std::string scriptName = svc.value("scriptName", sname + ".py");
                 if (sname.empty() || surl.empty()) continue;
                 const std::filesystem::path dest = svcDir / scriptName;
-                const std::string dl = "python3 -c \"import urllib.request; urllib.request.urlretrieve(" + Json(surl).dump() + ", " + Json(dest.string()).dump() + ")\" 2>&1";
+                const std::string dl =
+                    "python3 - <<'PY'\n"
+                    "import urllib.request\n"
+                    "req = urllib.request.Request(" + Json(surl).dump() + ", headers={'User-Agent': 'a-ui'})\n"
+                    "data = urllib.request.urlopen(req, timeout=15).read()\n"
+                    "open(" + Json(dest.string()).dump() + ", 'wb').write(data)\n"
+                    "PY\n";
                 if (std::system(dl.c_str()) != 0) continue;
                 Json createParams = {
                     {"name", sname},
@@ -2070,8 +2082,12 @@ void App::DrawDockspace(const char*) {
                     const std::string archive = stageDir + "/release.tar.gz";
                     const std::string dlCmd =
                         "rm -rf " + stageDir + " && mkdir -p " + stageDir +
-                        " && python3 -c \"import urllib.request; urllib.request.urlretrieve(" + Json(m_remoteUpdateUrl).dump() + ", '" + archive + "')\""
-                        " && tar -xzf " + archive + " -C " + stageDir;
+                        " && python3 - <<'PY'\n"
+                        "import urllib.request\n"
+                        "req = urllib.request.Request(" + Json(m_remoteUpdateUrl).dump() + ", headers={'User-Agent': 'a-ui'})\n"
+                        "open('" + archive + "', 'wb').write(urllib.request.urlopen(req, timeout=60).read())\n"
+                        "PY\n"
+                        "tar -xzf " + archive + " -C " + stageDir;
                     if (std::system(dlCmd.c_str()) == 0) {
                         SaveActiveChat();
                         SaveState();
@@ -2136,8 +2152,12 @@ void App::DrawDockspace(const char*) {
                 const std::string archive = stageDir + "/release.tar.gz";
                 const std::string dlCmd =
                     "rm -rf " + stageDir + " && mkdir -p " + stageDir +
-                    " && python3 -c \"import urllib.request; urllib.request.urlretrieve(" + Json(m_remoteUpdateUrl).dump() + ", '" + archive + "')\""
-                    " && tar -xzf " + archive + " -C " + stageDir;
+                    " && python3 - <<'PY'\n"
+                    "import urllib.request\n"
+                    "req = urllib.request.Request(" + Json(m_remoteUpdateUrl).dump() + ", headers={'User-Agent': 'a-ui'})\n"
+                    "open('" + archive + "', 'wb').write(urllib.request.urlopen(req, timeout=60).read())\n"
+                    "PY\n"
+                    "tar -xzf " + archive + " -C " + stageDir;
                 if (std::system(dlCmd.c_str()) == 0) {
                     SaveActiveChat();
                     SaveState();
