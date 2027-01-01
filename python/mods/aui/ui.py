@@ -1,4 +1,5 @@
 """Immediate-mode GPU UI widgets for A-UI Python mods (backed by Dear ImGui)."""
+import json
 import _aui
 
 
@@ -61,6 +62,24 @@ def text_at(x, y, value, color="#e5e7eb"):
 def image(path, width=0, height=0):
     """Render an image file on the GPU (cached OpenGL texture). Width/height 0 uses natural size."""
     _aui.ui_image(str(path), float(width), float(height))
+
+
+def viewport_3d(name, width=0, height=280, cubes=None, lines=None, points=None, grid=True, axes=True, bg="#111214"):
+    """Interactive GPU 3D viewport (drag to orbit, scroll to zoom).
+
+    - cubes: [[x, y, z, size, "#hex"], ...]
+    - lines: [[x1, y1, z1, x2, y2, z2, "#hex"], ...]
+    - points: [[x, y, z, radius, "#hex"], ...]
+    """
+    scene = {
+        "cubes": cubes or [],
+        "lines": lines or [],
+        "points": points or [],
+        "grid": bool(grid),
+        "axes": bool(axes),
+        "bg": str(bg),
+    }
+    _aui.ui_viewport_3d(str(name), float(width), float(height), json.dumps(scene))
 
 
 class child:

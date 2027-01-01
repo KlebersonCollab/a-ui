@@ -44,6 +44,8 @@ Available widgets in `aui.ui` (call only inside draw_fn):
   ui.circle(x, y, radius, color="#3b82f6", border=0.0)
   ui.text_at(x, y, text, color="#e5e7eb")
   ui.image(path, width=0, height=0)
+  ui.viewport_3d(name, width=0, height=280, cubes=None, lines=None, points=None, grid=True, axes=True, bg="#111214")
+    # Native GPU 3D viewport (drag to orbit, scroll to zoom). cubes: [[x,y,z,size,"#hex"]]
 
 EVENTS (decoupled automation without burning tokens):
   aui.on(event, handler)           # handler receives a JSON string payload

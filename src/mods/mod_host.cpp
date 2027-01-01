@@ -1,6 +1,7 @@
 #include "mods/mod_host.h"
 #include "mods/python_api.h"
 #include "platform/gpu.h"
+#include "ui/viewport3d.h"
 #include "imgui.h"
 #include "misc/cpp/imgui_stdlib.h"
 #include <algorithm>
@@ -398,6 +399,22 @@ PyObject* NativeUiImage(PyObject*, PyObject* args) {
     return IncNone();
 }
 
+PyObject* NativeUiViewport3D(PyObject*, PyObject* args) {
+    if (!g_inPanel || p_PyTuple_Size(args) < 4) return IncNone();
+    const std::string id = PyToStr(p_PyTuple_GetItem(args, 0));
+    const float w = static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 1)));
+    const float h = static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 2)));
+    const std::string rawScene = PyToStr(p_PyTuple_GetItem(args, 3));
+    Json scene = Json::object();
+    try {
+        if (!rawScene.empty()) scene = Json::parse(rawScene);
+    } catch (...) {
+        // Keep empty scene on invalid JSON
+    }
+    DrawViewport3D(id, w, h, scene);
+    return IncNone();
+}
+
 PyMethodDef g_nativeMethods[] = {
     {"panel", NativePanel, kPyMethVarArgs, nullptr},
     {"command", NativeCommand, kPyMethVarArgs, nullptr},
@@ -419,6 +436,7 @@ PyMethodDef g_nativeMethods[] = {
     {"ui_circle", NativeUiCircle, kPyMethVarArgs, nullptr},
     {"ui_text_at", NativeUiTextAt, kPyMethVarArgs, nullptr},
     {"ui_image", NativeUiImage, kPyMethVarArgs, nullptr},
+    {"ui_viewport_3d", NativeUiViewport3D, kPyMethVarArgs, nullptr},
     {"ui_begin_child", NativeUiBeginChild, kPyMethVarArgs, nullptr},
     {"ui_end_child", NativeUiEndChild, kPyMethVarArgs, nullptr},
 };
