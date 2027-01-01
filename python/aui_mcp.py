@@ -44,8 +44,15 @@ Available widgets in `aui.ui` (call only inside draw_fn):
   ui.circle(x, y, radius, color="#3b82f6", border=0.0)
   ui.text_at(x, y, text, color="#e5e7eb")
   ui.image(path, width=0, height=0)
-  ui.viewport_3d(name, width=0, height=280, cubes=None, lines=None, points=None, grid=True, axes=True, bg="#111214")
-    # Native GPU 3D viewport (drag to orbit, scroll to zoom). cubes: [[x,y,z,size,"#hex"]]
+  ui.viewport_3d(name, width=0, height=280, cubes=None, triangles=None, lines=None, points=None, grid=True, axes=True, bg="#111214")
+    # Native GPU 3D viewport (drag to orbit, scroll to zoom). triangles: [[x1,y1,z1,x2,y2,z2,x3,y3,z3,"#hex"]]
+  ui.table(id, headers, rows)
+  ui.plot_line(label, values, height=90) / ui.plot_bar(label, values, height=90)
+  ui.tooltip(text) / ui.hovered() / ui.clicked()
+  ui.area() -> (x, y, w, h) / ui.mouse() -> (x, y) / ui.text_size(text) -> (w, h)
+  ui.triangle(x1, y1, x2, y2, x3, y3, color, border=0)
+  ui.bezier(x1, y1, x2, y2, x3, y3, x4, y4, color, width=1.5)
+  with ui.tabs(name): with ui.tab(label) as open: if open: ...
 
 EVENTS (decoupled automation without burning tokens):
   aui.on(event, handler)           # handler receives a JSON string payload

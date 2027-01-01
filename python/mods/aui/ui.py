@@ -64,15 +64,17 @@ def image(path, width=0, height=0):
     _aui.ui_image(str(path), float(width), float(height))
 
 
-def viewport_3d(name, width=0, height=280, cubes=None, lines=None, points=None, grid=True, axes=True, bg="#111214"):
+def viewport_3d(name, width=0, height=280, cubes=None, triangles=None, lines=None, points=None, grid=True, axes=True, bg="#111214"):
     """Interactive GPU 3D viewport (drag to orbit, scroll to zoom).
 
     - cubes: [[x, y, z, size, "#hex"], ...]
+    - triangles: [[x1, y1, z1, x2, y2, z2, x3, y3, z3, "#hex"], ...]
     - lines: [[x1, y1, z1, x2, y2, z2, "#hex"], ...]
     - points: [[x, y, z, radius, "#hex"], ...]
     """
     scene = {
         "cubes": cubes or [],
+        "triangles": triangles or [],
         "lines": lines or [],
         "points": points or [],
         "grid": bool(grid),
@@ -80,6 +82,85 @@ def viewport_3d(name, width=0, height=280, cubes=None, lines=None, points=None, 
         "bg": str(bg),
     }
     _aui.ui_viewport_3d(str(name), float(width), float(height), json.dumps(scene))
+
+
+def tooltip(value):
+    _aui.ui_tooltip(str(value))
+
+
+def hovered():
+    return bool(_aui.ui_hovered())
+
+
+def clicked():
+    return bool(_aui.ui_clicked())
+
+
+def area():
+    """Returns (x, y, width, height) of the remaining panel area."""
+    return tuple(json.loads(_aui.ui_area()))
+
+
+def mouse():
+    """Returns (x, y) cursor position in screen coordinates."""
+    return tuple(json.loads(_aui.ui_mouse()))
+
+
+def text_size(value):
+    """Returns (width, height) of rendered text."""
+    return tuple(json.loads(_aui.ui_text_size(str(value))))
+
+
+def triangle(x1, y1, x2, y2, x3, y3, color="#3b82f6", border=0.0):
+    _aui.ui_triangle(float(x1), float(y1), float(x2), float(y2), float(x3), float(y3), str(color), float(border))
+
+
+def bezier(x1, y1, x2, y2, x3, y3, x4, y4, color="#38bdf8", width=1.5):
+    _aui.ui_bezier(float(x1), float(y1), float(x2), float(y2), float(x3), float(y3), float(x4), float(y4), str(color), float(width))
+
+
+def plot_line(label, values, height=90):
+    _aui.ui_plot("line", str(label), json.dumps(list(values)), float(height))
+
+
+def plot_bar(label, values, height=90):
+    _aui.ui_plot("bar", str(label), json.dumps(list(values)), float(height))
+
+
+def table(id, headers, rows):
+    _aui.ui_table(str(id), json.dumps(list(headers)), json.dumps([list(r) for r in rows]))
+
+
+class tabs:
+    """Tab bar container: `with ui.tabs('t'): if ui.tab('One'): ...`"""
+
+    def __init__(self, name):
+        self._name = str(name)
+        self._open = False
+
+    def __enter__(self):
+        self._open = bool(_aui.ui_begin_tabs(self._name))
+        return self._open
+
+    def __exit__(self, *_):
+        if self._open:
+            _aui.ui_end_tabs()
+
+
+class tab:
+    """Tab item inside `with ui.tabs(...):`."""
+
+    def __init__(self, label):
+        self._label = str(label)
+        self._open = False
+
+    def __enter__(self):
+        self._open = bool(_aui.ui_begin_tab(self._label))
+        return self._open
+
+    def __exit__(self, *_):
+        if self._open:
+            _aui.ui_end_tab()
 
 
 def text_colored(value, color="#e5e7eb"):

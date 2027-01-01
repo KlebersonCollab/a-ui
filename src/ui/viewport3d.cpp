@@ -116,6 +116,13 @@ void PushCubeFaces(std::vector<DrawFace>& out,
     }
 }
 
+struct DrawTri {
+    ImVec2 p0{}, p1{}, p2{};
+    float depth = 0.0f;
+    ImU32 fill = 0;
+    ImU32 edge = 0;
+};
+
 Vec3 ReadVec3(const Json& arr, size_t offset = 0) {
     if (!arr.is_array() || arr.size() < offset + 3) return {};
     return {arr[offset].get<float>(), arr[offset + 1].get<float>(), arr[offset + 2].get<float>()};
@@ -200,6 +207,31 @@ void DrawViewport3D(const std::string& id, float width, float height, const Json
     for (const DrawFace& f : faces) {
         dl->AddQuadFilled(f.pts[0], f.pts[1], f.pts[2], f.pts[3], f.fill);
         dl->AddQuad(f.pts[0], f.pts[1], f.pts[2], f.pts[3], f.edge, 1.0f);
+    }
+
+    // Arbitrary depth-sorted 3D triangles (for custom meshes / OBJ / procedural terrain)
+    if (scene.contains("triangles") && scene["triangles"].is_array()) {
+        std::vector<DrawTri> tris;
+        tris.reserve(scene["triangles"].size());
+        for (const Json& t : scene["triangles"]) {
+            if (!t.is_array() || t.size() < 9) continue;
+            const Projected p0 = ProjectPoint(ReadVec3(t, 0), cam, center, fovScale);
+            const Projected p1 = ProjectPoint(ReadVec3(t, 3), cam, center, fovScale);
+            const Projected p2 = ProjectPoint(ReadVec3(t, 6), cam, center, fovScale);
+            if (!p0.visible || !p1.visible || !p2.visible) continue;
+            const std::string hex = t.size() >= 10 && t[9].is_string() ? t[9].get<std::string>() : "#38bdf8";
+            tris.push_back({
+                p0.screen, p1.screen, p2.screen,
+                (p0.depth + p1.depth + p2.depth) / 3.0f,
+                ParseHex(hex, IM_COL32(56, 189, 248, 220), 0.92f),
+                IM_COL32(255, 255, 255, 36),
+            });
+        }
+        std::sort(tris.begin(), tris.end(), [](const DrawTri& a, const DrawTri& b) { return a.depth > b.depth; });
+        for (const DrawTri& t : tris) {
+            dl->AddTriangleFilled(t.p0, t.p1, t.p2, t.fill);
+            dl->AddTriangle(t.p0, t.p1, t.p2, t.edge, 0.8f);
+        }
     }
 
     // 3D points
