@@ -1,0 +1,10 @@
+[
+  {
+    "id": "hello_counter",
+    "name": "Hello Counter",
+    "version": "0.1.0",
+    "author": "A-UI",
+    "description": "Minimal example mod with a live button, counter state, and Settings entry.",
+    "url": "https://raw.githubusercontent.com/KlebersonCollab/a-ui/master/python/mods/examples/hello_counter.py"
+  }
+]

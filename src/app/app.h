@@ -70,6 +70,7 @@ private:
     void DrawCommandPalette();
     void DrawSettingsPanel();
     void DrawTerminalPanel();
+    void DrawMarketplacePanel();
     void DrawRegisterOffer();
     bool IsRegisteredOnSystem() const;
     void StartTerminalShell();
@@ -107,11 +108,19 @@ private:
     std::vector<std::string> m_terminalLines;
     std::string m_terminalInput;
     std::string m_terminalShell;
+    std::string m_marketUrl = "https://raw.githubusercontent.com/KlebersonCollab/a-ui/master/marketplace/registry.json";
+    std::string m_marketFilter;
+    std::string m_marketCustomName;
+    std::string m_marketCustomUrl;
+    int m_marketScope = 0; // 0 = local, 1 = global
+    Json m_marketItems = Json::array();
+    bool m_marketLoaded = false;
     bool m_terminalScroll = false;
     bool m_savedBypass = false;
     bool m_showPalette = false;
     bool m_showSettings = false;
     bool m_showTerminal = false;
+    bool m_showMarketplace = false;
     bool m_showRegisterOffer = false;
     bool m_dismissedRegisterForever = false;
     bool m_updateAvailable = false;

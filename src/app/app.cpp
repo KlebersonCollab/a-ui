@@ -1357,6 +1357,7 @@ void App::Draw(const char* gpuBackend) {
     if (m_showMods) DrawModsPanel();
     if (m_showSettings) DrawSettingsPanel();
     if (m_showTerminal) DrawTerminalPanel();
+    if (m_showMarketplace) DrawMarketplacePanel();
     m_mods.DrawPanels();
     if (m_showPalette) DrawCommandPalette();
     if (m_showRegisterOffer) DrawRegisterOffer();
@@ -1412,6 +1413,133 @@ void App::DrawRegisterOffer() {
         }
         ImGui::EndPopup();
     }
+}
+
+void App::DrawMarketplacePanel() {
+    auto loadCatalog = [&]() {
+        m_marketLoaded = true;
+        m_marketItems = Json::array();
+        const std::filesystem::path localFile = m_options.appDir / "marketplace" / "registry.json";
+        if (std::filesystem::is_regular_file(localFile)) {
+            std::ifstream in(localFile);
+            if (in) {
+                try { m_marketItems = Json::parse(in); } catch (...) {}
+            }
+        }
+        if (m_marketItems.empty() && std::filesystem::is_regular_file("marketplace/registry.json")) {
+            std::ifstream in("marketplace/registry.json");
+            if (in) {
+                try { m_marketItems = Json::parse(in); } catch (...) {}
+            }
+        }
+    };
+    auto fetchRemote = [&]() {
+        m_marketLoaded = true;
+        const std::string cmd = "python3 -c \"import urllib.request; print(urllib.request.urlopen(" + Json(m_marketUrl).dump() + ", timeout=6).read().decode('utf-8','replace'))\" 2>&1";
+        FILE* pipe = popen(cmd.c_str(), "r");
+        std::string raw;
+        if (pipe) {
+            char buf[2048];
+            while (fgets(buf, sizeof(buf), pipe)) raw += buf;
+            pclose(pipe);
+        }
+        try {
+            const Json parsed = Json::parse(raw);
+            if (parsed.is_array()) m_marketItems = parsed;
+        } catch (...) {
+            m_messages.push_back({"error", "Marketplace fetch failed. Using local catalog if available."});
+            m_scrollToBottom = true;
+        }
+    };
+
+    if (!m_marketLoaded) loadCatalog();
+
+    ImGui::SetNextWindowSize(ImVec2(560.0f, 440.0f), ImGuiCond_FirstUseEver);
+    ImGui::Begin("Marketplace", &m_showMarketplace);
+
+    ImGui::SetNextItemWidth(-160.0f);
+    ImGui::InputTextWithHint("##mkt_filter", "Search mods...", &m_marketFilter);
+    ImGui::SameLine();
+    if (ImGui::Button("Refresh")) fetchRemote();
+    ImGui::SameLine();
+    ImGui::RadioButton("Local", &m_marketScope, 0);
+    ImGui::SameLine();
+    ImGui::RadioButton("Global", &m_marketScope, 1);
+
+    ImGui::Separator();
+    const Json installed = m_mods.DescribeMods();
+    auto isInstalled = [&](const std::string& id) {
+        for (const Json& m : installed) {
+            if (m.value("name", "") == id) return true;
+        }
+        return false;
+    };
+
+    ImGui::BeginChild("MarketplaceList", ImVec2(0.0f, -110.0f), true);
+    if (m_marketItems.empty()) {
+        ImGui::TextDisabled("No catalog items loaded yet. Click Refresh or install by URL below.");
+    }
+    for (const Json& item : m_marketItems) {
+        const std::string id = item.value("id", "");
+        const std::string name = item.value("name", id);
+        const std::string desc = item.value("description", "");
+        const std::string ver = item.value("version", "0.1.0");
+        const std::string url = item.value("url", "");
+        if (!m_marketFilter.empty() &&
+            name.find(m_marketFilter) == std::string::npos &&
+            desc.find(m_marketFilter) == std::string::npos) {
+            continue;
+        }
+        ImGui::PushID(id.c_str());
+        ImGui::TextColored(ImVec4(m_theme.accent[0], m_theme.accent[1], m_theme.accent[2], 1.0f), "%s", name.c_str());
+        ImGui::SameLine();
+        ImGui::TextDisabled("v%s", ver.c_str());
+        ImGui::TextWrapped("%s", desc.c_str());
+        if (isInstalled(id)) {
+            if (ImGui::SmallButton("Update")) {
+                try {
+                    m_registry.Call(*this, "mod.install", {{"name", id}, {"url", url}, {"scope", m_marketScope == 1 ? "global" : "local"}});
+                } catch (const std::exception& e) {
+                    m_messages.push_back({"error", e.what()});
+                }
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Uninstall")) {
+                std::string err;
+                m_mods.RemoveMod(id, err);
+            }
+        } else {
+            if (ImGui::SmallButton("Install")) {
+                try {
+                    m_registry.Call(*this, "mod.install", {{"name", id}, {"url", url}, {"scope", m_marketScope == 1 ? "global" : "local"}});
+                } catch (const std::exception& e) {
+                    m_messages.push_back({"error", e.what()});
+                }
+            }
+        }
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::PopID();
+    }
+    ImGui::EndChild();
+
+    ImGui::TextDisabled("Install from direct .py URL:");
+    ImGui::SetNextItemWidth(140.0f);
+    ImGui::InputTextWithHint("##mkt_name", "mod_id", &m_marketCustomName);
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(-84.0f);
+    ImGui::InputTextWithHint("##mkt_url", "https://raw.githubusercontent.com/.../mod.py", &m_marketCustomUrl);
+    ImGui::SameLine();
+    if (ImGui::Button("Install", ImVec2(76.0f, 0.0f)) && !m_marketCustomName.empty() && !m_marketCustomUrl.empty()) {
+        try {
+            m_registry.Call(*this, "mod.install", {{"name", m_marketCustomName}, {"url", m_marketCustomUrl}, {"scope", m_marketScope == 1 ? "global" : "local"}});
+            m_marketCustomName.clear();
+            m_marketCustomUrl.clear();
+        } catch (const std::exception& e) {
+            m_messages.push_back({"error", e.what()});
+        }
+    }
+    ImGui::End();
 }
 
 void App::DrawTerminalPanel() {
@@ -1620,6 +1748,7 @@ void App::DrawDockspace(const char*) {
                 if (m_showTerminal && (!m_terminal || !m_terminal->IsRunning())) StartTerminalShell();
                 SaveState();
             }
+            ImGui::MenuItem("Marketplace", nullptr, &m_showMarketplace);
             ImGui::MenuItem("Settings (Ctrl+,)", nullptr, &m_showSettings);
             const auto modPanels = m_mods.PanelToggles();
             if (!modPanels.empty()) {
@@ -1827,6 +1956,30 @@ void App::DrawDockspace(const char*) {
 
 void App::DrawChatPanel(const char* gpuBackend) {
     ImGui::Begin("Chat");
+
+    // Multi-tab chat switcher bar (+ new chat tab, quick switch between saved chats)
+    if (ImGui::BeginTabBar("ChatTabs", ImGuiTabBarFlags_AutoSelectNewTabs | ImGuiTabBarFlags_FittingPolicyScroll)) {
+        const Json chats = ListChats();
+        bool activeListed = false;
+        for (const Json& c : chats) {
+            const std::string cid = c.value("id", "");
+            const std::string title = c.value("title", cid);
+            if (cid == m_activeChatId) activeListed = true;
+            const std::string tabLabel = (title.size() > 20 ? title.substr(0, 20) + "..." : title) + "##tab_" + cid;
+            if (ImGui::BeginTabItem(tabLabel.c_str())) {
+                if (cid != m_activeChatId) LoadChat(cid);
+                ImGui::EndTabItem();
+            }
+        }
+        if (!activeListed) {
+            const std::string curLabel = (m_activeChatTitle.empty() ? "New chat" : m_activeChatTitle.substr(0, 20)) + "##tab_" + m_activeChatId;
+            if (ImGui::BeginTabItem(curLabel.c_str())) ImGui::EndTabItem();
+        }
+        if (ImGui::TabItemButton("+", ImGuiTabItemFlags_Trailing | ImGuiTabItemFlags_NoTooltip)) {
+            NewChat();
+        }
+        ImGui::EndTabBar();
+    }
 
     const float chipsHeight = m_pendingMedia.empty() ? 0.0f : (ImGui::GetFrameHeightWithSpacing() + 4.0f);
     const float statusLineHeight = ImGui::GetTextLineHeightWithSpacing() + 2.0f;
