@@ -57,6 +57,7 @@ public:
 private:
     void CheckForBuildUpdate();
     void CheckForRemoteUpdateAsync(bool silentIfUpToDate);
+    void InstallRemoteUpdate();
     void TriggerRestartToUpdate();
     std::filesystem::path FindPythonFile(const std::filesystem::path& rel) const;
     void LoadState();

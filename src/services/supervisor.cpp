@@ -14,20 +14,20 @@ bool IsValidName(const std::string& name) {
 
 } // namespace
 
-void ServiceSupervisor::Configure(const std::filesystem::path& servicesDir) {
+void ServiceSupervisor::Configure(const std::filesystem::path& servicesDir,
+                                  const std::filesystem::path& globalServicesDir) {
     m_servicesDir = servicesDir;
+    m_globalServicesDir = globalServicesDir;
     std::error_code ec;
-    std::filesystem::create_directories(m_servicesDir, ec);
+    if (!m_servicesDir.empty()) std::filesystem::create_directories(m_servicesDir, ec);
+    if (!m_globalServicesDir.empty()) std::filesystem::create_directories(m_globalServicesDir, ec);
 }
 
-void ServiceSupervisor::LoadAll() {
-    StopAll();
-    m_services.clear();
-
+void ServiceSupervisor::LoadDir(const std::filesystem::path& dir, bool autoStartNew) {
     std::error_code ec;
-    if (!std::filesystem::is_directory(m_servicesDir, ec)) return;
+    if (dir.empty() || !std::filesystem::is_directory(dir, ec)) return;
 
-    for (const auto& entry : std::filesystem::directory_iterator(m_servicesDir, ec)) {
+    for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
         if (!entry.is_regular_file() || entry.path().extension() != ".json") continue;
         std::ifstream in(entry.path());
         if (!in) continue;
@@ -45,12 +45,15 @@ void ServiceSupervisor::LoadAll() {
             spec.intervalSeconds = j.value("intervalSeconds", 0.0);
             spec.autoStart = j.value("autoStart", false);
             if (spec.name.empty() || spec.command.empty()) continue;
+            // Local services take precedence over global services with the same name.
+            if (Find(spec.name)) continue;
 
             ManagedService svc;
             svc.spec = std::move(spec);
+            svc.originDir = dir;
             svc.process = std::make_unique<ChildProcess>();
             m_services.push_back(std::move(svc));
-            if (m_services.back().spec.autoStart) {
+            if (autoStartNew && m_services.back().spec.autoStart) {
                 std::string err;
                 StartService(m_services.back().spec.name, err);
             }
@@ -58,6 +61,14 @@ void ServiceSupervisor::LoadAll() {
             continue;
         }
     }
+}
+
+void ServiceSupervisor::LoadAll() {
+    StopAll();
+    m_services.clear();
+
+    LoadDir(m_servicesDir, true);
+    LoadDir(m_globalServicesDir, true);
 }
 
 ManagedService* ServiceSupervisor::Find(const std::string& name) {
@@ -82,7 +93,8 @@ void ServiceSupervisor::AppendLog(ManagedService& svc, const std::string& line) 
 }
 
 void ServiceSupervisor::Launch(ManagedService& svc) {
-    const std::filesystem::path cwd = svc.spec.cwd.empty() ? m_servicesDir : std::filesystem::path(svc.spec.cwd);
+    const std::filesystem::path defaultCwd = svc.originDir.empty() ? m_servicesDir : svc.originDir;
+    const std::filesystem::path cwd = svc.spec.cwd.empty() ? defaultCwd : std::filesystem::path(svc.spec.cwd);
     if (svc.process->Start(svc.spec.command, svc.spec.args, cwd)) {
         svc.state = "running";
         svc.lastRun = std::chrono::steady_clock::now();
@@ -142,6 +154,7 @@ bool ServiceSupervisor::Create(const ServiceSpec& spec, const std::string& scrip
     } else {
         ManagedService svc;
         svc.spec = spec;
+        svc.originDir = m_servicesDir;
         svc.process = std::make_unique<ChildProcess>();
         m_services.push_back(std::move(svc));
     }
@@ -154,6 +167,12 @@ bool ServiceSupervisor::Create(const ServiceSpec& spec, const std::string& scrip
 
 bool ServiceSupervisor::StartService(const std::string& name, std::string& error) {
     ManagedService* svc = Find(name);
+    if (!svc) {
+        // Rescan local and global service dirs in case a manifest was added after startup.
+        LoadDir(m_servicesDir, false);
+        LoadDir(m_globalServicesDir, false);
+        svc = Find(name);
+    }
     if (!svc) {
         error = "Service not found: " + name;
         return false;

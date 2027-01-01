@@ -21,6 +21,59 @@
 namespace aui {
 namespace {
 
+std::filesystem::path GlobalConfigDir() {
+#if defined(_WIN32)
+    if (const char* appData = std::getenv("APPDATA")) return std::filesystem::path(appData) / "A-UI";
+#else
+    if (const char* home = std::getenv("HOME")) return std::filesystem::path(home) / ".config" / "a-ui";
+#endif
+    return {};
+}
+
+std::filesystem::path GlobalConfigPath() {
+    const std::filesystem::path dir = GlobalConfigDir();
+    return dir.empty() ? std::filesystem::path{} : (dir / "config.json");
+}
+
+bool SpawnUpdaterProcess(const std::filesystem::path& updater,
+                         const std::filesystem::path& sourceExe,
+                         const std::filesystem::path& targetExe,
+                         const std::filesystem::path& workspace,
+                         std::string& error) {
+#if !defined(_WIN32)
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(updater, ec)) {
+        error = "Updater binary not found: " + updater.string();
+        return false;
+    }
+    if (!std::filesystem::is_regular_file(sourceExe, ec)) {
+        error = "New binary not found: " + sourceExe.string();
+        return false;
+    }
+    const std::string pidStr = std::to_string(getpid());
+    const std::string srcStr = sourceExe.string();
+    const std::string dstStr = targetExe.string();
+    const std::filesystem::path absWs = std::filesystem::absolute(workspace, ec);
+    const std::string wsStr = (ec || absWs.empty()) ? workspace.string() : absWs.string();
+
+    const pid_t pid = fork();
+    if (pid < 0) {
+        error = "Failed to fork updater process.";
+        return false;
+    }
+    if (pid == 0) {
+        setsid();
+        execl(updater.c_str(), updater.c_str(), pidStr.c_str(), srcStr.c_str(), dstStr.c_str(), wsStr.c_str(), nullptr);
+        _exit(127);
+    }
+    return true;
+#else
+    (void)updater; (void)sourceExe; (void)targetExe; (void)workspace;
+    error = "Self-update restart is not supported on this platform yet.";
+    return false;
+#endif
+}
+
 std::string Base64Encode(const std::vector<uint8_t>& data) {
     static constexpr char kTable[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     std::string out;
@@ -287,6 +340,29 @@ void App::NewChat() {
 }
 
 void App::LoadState() {
+    // 1. Load global preferences first so they persist across workspaces.
+    const std::filesystem::path globalPath = GlobalConfigPath();
+    if (!globalPath.empty()) {
+        std::ifstream gin(globalPath);
+        if (gin) {
+            try {
+                const Json g = Json::parse(gin);
+                if (g.contains("githubRepo") && g["githubRepo"].is_string()) {
+                    m_githubRepo = g["githubRepo"].get<std::string>();
+                }
+                if (g.contains("autoCheckUpdates") && g["autoCheckUpdates"].is_boolean()) {
+                    m_autoCheckUpdates = g["autoCheckUpdates"].get<bool>();
+                }
+                if (g.contains("dismissedRegister") && g["dismissedRegister"].is_boolean()) {
+                    m_dismissedRegisterForever = g["dismissedRegister"].get<bool>();
+                }
+            } catch (...) {
+                // Ignore malformed global config.
+            }
+        }
+    }
+
+    // 2. Load workspace-specific state.
     const std::filesystem::path statePath = m_options.workspace / "state.json";
     std::ifstream in(statePath);
     if (!in) return;
@@ -321,10 +397,15 @@ void App::LoadState() {
             m_activeChatId = s["activeChatId"].get<std::string>();
         }
         if (s.contains("githubRepo") && s["githubRepo"].is_string()) {
-            m_githubRepo = s["githubRepo"].get<std::string>();
+            const std::string wsRepo = s["githubRepo"].get<std::string>();
+            if (!wsRepo.empty()) m_githubRepo = wsRepo;
         }
-        m_autoCheckUpdates = s.value("autoCheckUpdates", true);
-        m_dismissedRegisterForever = s.value("dismissedRegister", false);
+        if (m_githubRepo.empty() && s.contains("autoCheckUpdates") && s["autoCheckUpdates"].is_boolean()) {
+            m_autoCheckUpdates = s["autoCheckUpdates"].get<bool>();
+        }
+        if (s.value("dismissedRegister", false)) {
+            m_dismissedRegisterForever = true;
+        }
         m_savedBypass = s.value("bypassPermissions", false);
     } catch (...) {
         // Ignore malformed state file and fall back to defaults.
@@ -363,6 +444,19 @@ void App::SaveState() const {
     };
     std::ofstream out(m_options.workspace / "state.json", std::ios::trunc);
     if (out) out << s.dump(2) << "\n";
+
+    // Persist global settings across all workspaces.
+    const std::filesystem::path globalDir = GlobalConfigDir();
+    if (!globalDir.empty()) {
+        std::filesystem::create_directories(globalDir, ec);
+        const Json g = {
+            {"githubRepo", m_githubRepo},
+            {"autoCheckUpdates", m_autoCheckUpdates},
+            {"dismissedRegister", m_dismissedRegisterForever},
+        };
+        std::ofstream gout(globalDir / "config.json", std::ios::trunc);
+        if (gout) gout << g.dump(2) << "\n";
+    }
 }
 
 std::filesystem::path App::FindPythonFile(const std::filesystem::path& rel) const {
@@ -415,7 +509,11 @@ void App::StartRuntimeServices() {
     }
 
     // 3. Isolated background services supervisor (crons / daemons).
-    m_services.Configure(m_options.workspace / "services");
+    // Supports both local workspace/services/ and global ~/.config/a-ui/services/.
+    const std::filesystem::path globalServicesDir = GlobalConfigDir().empty()
+        ? std::filesystem::path{}
+        : (GlobalConfigDir() / "services");
+    m_services.Configure(m_options.workspace / "services", globalServicesDir);
     m_services.LoadAll();
 
     // 4. Connect default ACP agent with auto-injected A-UI MCP server.
@@ -529,24 +627,48 @@ void App::CheckForBuildUpdate() {
     }
 }
 
+void App::InstallRemoteUpdate() {
+#if !defined(_WIN32)
+    const std::string stageDir = "/tmp/aui-release-update";
+    const std::string archive = stageDir + "/release.tar.gz";
+    const std::string dlCmd =
+        "rm -rf " + stageDir + " && mkdir -p " + stageDir +
+        " && python3 - <<'PY'\n"
+        "import urllib.request\n"
+        "req = urllib.request.Request(" + Json(m_remoteUpdateUrl).dump() + ", headers={'User-Agent': 'a-ui'})\n"
+        "open('" + archive + "', 'wb').write(urllib.request.urlopen(req, timeout=60).read())\n"
+        "PY\n"
+        "tar -xzf " + archive + " -C " + stageDir;
+    if (std::system(dlCmd.c_str()) != 0) {
+        m_messages.push_back({"error", "Failed to download release " + m_remoteUpdateTag});
+        m_scrollToBottom = true;
+        return;
+    }
+    SaveActiveChat();
+    SaveState();
+    const std::filesystem::path updater = m_options.appDir / "aui-update";
+    const std::filesystem::path newExe = std::filesystem::path(stageDir) / "aui";
+    std::string err;
+    if (SpawnUpdaterProcess(updater, newExe, m_options.exePath, m_options.workspace, err)) {
+        m_restartRequested = true;
+    } else {
+        m_messages.push_back({"error", "Update downloaded but restart failed: " + err});
+        m_scrollToBottom = true;
+    }
+#endif
+}
+
 void App::TriggerRestartToUpdate() {
     SaveActiveChat();
     SaveState();
     const std::filesystem::path updater = m_options.appDir / "aui-update";
-#if !defined(_WIN32)
-    if (std::filesystem::is_regular_file(updater)) {
-        const pid_t pid = fork();
-        if (pid == 0) {
-            setsid();
-            const std::string pidStr = std::to_string(getppid());
-            const std::string exeStr = m_options.exePath.string();
-            const std::string wsStr = m_options.workspace.string();
-            execl(updater.c_str(), updater.c_str(), pidStr.c_str(), exeStr.c_str(), exeStr.c_str(), wsStr.c_str(), nullptr);
-            _exit(127);
-        }
+    std::string err;
+    if (SpawnUpdaterProcess(updater, m_options.exePath, m_options.exePath, m_options.workspace, err)) {
+        m_restartRequested = true;
+    } else {
+        m_messages.push_back({"error", "Restart to update failed: " + err});
+        m_scrollToBottom = true;
     }
-#endif
-    m_restartRequested = true;
 }
 
 namespace {
@@ -2141,40 +2263,7 @@ void App::DrawDockspace(const char*) {
             }
             if (!m_remoteUpdateTag.empty() && !m_remoteUpdateUrl.empty()) {
                 if (ImGui::MenuItem(("Upgrade to " + m_remoteUpdateTag).c_str())) {
-#if !defined(_WIN32)
-                    const std::string stageDir = "/tmp/aui-release-update";
-                    const std::string archive = stageDir + "/release.tar.gz";
-                    const std::string dlCmd =
-                        "rm -rf " + stageDir + " && mkdir -p " + stageDir +
-                        " && python3 - <<'PY'\n"
-                        "import urllib.request\n"
-                        "req = urllib.request.Request(" + Json(m_remoteUpdateUrl).dump() + ", headers={'User-Agent': 'a-ui'})\n"
-                        "open('" + archive + "', 'wb').write(urllib.request.urlopen(req, timeout=60).read())\n"
-                        "PY\n"
-                        "tar -xzf " + archive + " -C " + stageDir;
-                    if (std::system(dlCmd.c_str()) == 0) {
-                        SaveActiveChat();
-                        SaveState();
-                        const std::filesystem::path updater = m_options.appDir / "aui-update";
-                        const std::filesystem::path newExe = std::filesystem::path(stageDir) / "aui";
-                        if (std::filesystem::is_regular_file(updater) && std::filesystem::is_regular_file(newExe)) {
-                            const pid_t pid = fork();
-                            if (pid == 0) {
-                                setsid();
-                                const std::string pidStr = std::to_string(getppid());
-                                const std::string srcStr = newExe.string();
-                                const std::string dstStr = m_options.exePath.string();
-                                const std::string wsStr = m_options.workspace.string();
-                                execl(updater.c_str(), updater.c_str(), pidStr.c_str(), srcStr.c_str(), dstStr.c_str(), wsStr.c_str(), nullptr);
-                                _exit(127);
-                            }
-                            m_restartRequested = true;
-                        }
-                    } else {
-                        m_messages.push_back({"error", "Failed to download release " + m_remoteUpdateTag});
-                        m_scrollToBottom = true;
-                    }
-#endif
+                    InstallRemoteUpdate();
                 }
             }
             ImGui::EndMenu();
@@ -2211,37 +2300,7 @@ void App::DrawDockspace(const char*) {
             ImGui::Separator();
             ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.18f, 0.65f, 0.38f, 0.90f));
             if (ImGui::SmallButton(("Upgrade to " + m_remoteUpdateTag).c_str())) {
-#if !defined(_WIN32)
-                const std::string stageDir = "/tmp/aui-release-update";
-                const std::string archive = stageDir + "/release.tar.gz";
-                const std::string dlCmd =
-                    "rm -rf " + stageDir + " && mkdir -p " + stageDir +
-                    " && python3 - <<'PY'\n"
-                    "import urllib.request\n"
-                    "req = urllib.request.Request(" + Json(m_remoteUpdateUrl).dump() + ", headers={'User-Agent': 'a-ui'})\n"
-                    "open('" + archive + "', 'wb').write(urllib.request.urlopen(req, timeout=60).read())\n"
-                    "PY\n"
-                    "tar -xzf " + archive + " -C " + stageDir;
-                if (std::system(dlCmd.c_str()) == 0) {
-                    SaveActiveChat();
-                    SaveState();
-                    const std::filesystem::path updater = m_options.appDir / "aui-update";
-                    const std::filesystem::path newExe = std::filesystem::path(stageDir) / "aui";
-                    if (std::filesystem::is_regular_file(updater) && std::filesystem::is_regular_file(newExe)) {
-                        const pid_t pid = fork();
-                        if (pid == 0) {
-                            setsid();
-                            const std::string pidStr = std::to_string(getppid());
-                            const std::string srcStr = newExe.string();
-                            const std::string dstStr = m_options.exePath.string();
-                            const std::string wsStr = m_options.workspace.string();
-                            execl(updater.c_str(), updater.c_str(), pidStr.c_str(), srcStr.c_str(), dstStr.c_str(), wsStr.c_str(), nullptr);
-                            _exit(127);
-                        }
-                        m_restartRequested = true;
-                    }
-                }
-#endif
+                InstallRemoteUpdate();
             }
             ImGui::PopStyleColor();
         }
