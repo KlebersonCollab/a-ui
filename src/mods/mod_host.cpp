@@ -11,6 +11,7 @@
 #include <csignal>
 #include <fstream>
 #include <mutex>
+#include <set>
 #include <sstream>
 #include <thread>
 
@@ -1104,15 +1105,18 @@ void ModHost::Tick() {
     m_lastScan = now;
 
     std::error_code ec;
+    // Local mods take precedence over global mods with the same name (prevents ping-pong reloads).
+    std::set<std::string> seenNames;
     auto scanDir = [&](const std::filesystem::path& dir) {
         if (dir.empty() || !std::filesystem::is_directory(dir, ec)) return;
         for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
             if (!entry.is_regular_file() || entry.path().extension() != ".py") continue;
             const std::string name = entry.path().stem().string();
             if (name.empty() || name[0] == '_') continue;
+            if (!seenNames.insert(name).second) continue;
             const auto mtime = entry.last_write_time(ec);
             LiveMod* existing = FindMod(name);
-            if (!existing || existing->mtime != mtime) {
+            if (!existing || existing->path != entry.path() || existing->mtime != mtime) {
                 std::string err;
                 p_PyEval_RestoreThread(g_mainThread);
                 LoadModFile(entry.path(), err);
@@ -1120,8 +1124,8 @@ void ModHost::Tick() {
             }
         }
     };
-    scanDir(m_globalModsDir);
     scanDir(m_modsDir);
+    scanDir(m_globalModsDir);
 }
 
 void ModHost::DrawPanels() {
@@ -1287,11 +1291,15 @@ void ModHost::EmitEvent(const std::string& event, const Json& payload) {
 void ModHost::ReloadAll() {
     if (!m_ready) return;
     std::error_code ec;
+    std::set<std::string> seenNames;
     p_PyEval_RestoreThread(g_mainThread);
-    for (const std::filesystem::path& dir : {m_globalModsDir, m_modsDir}) {
+    for (const std::filesystem::path& dir : {m_modsDir, m_globalModsDir}) {
         if (dir.empty() || !std::filesystem::is_directory(dir, ec)) continue;
         for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
             if (!entry.is_regular_file() || entry.path().extension() != ".py") continue;
+            const std::string name = entry.path().stem().string();
+            if (name.empty() || name[0] == '_') continue;
+            if (!seenNames.insert(name).second) continue;
             std::string err;
             LoadModFile(entry.path(), err);
         }
