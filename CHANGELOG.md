@@ -2,6 +2,14 @@
 
 All notable changes to A-UI are documented here.
 
+## [v0.2.9] - 2027-01-01
+- feat(win32): enable Named Pipe IPC on Windows with 64-bit safe `intptr_t` handle storage in `RemoteChannel`
+- feat(win32): auto-resolve `python3`/`python` service commands to bundled `python/runtime/python.exe` in `ServiceSupervisor`
+- feat(marketplace): add cache-busting (`?t=<epoch>`) and Windows fetch support in `Refresh`, plus optional `sha256` verification for `bundleUrl` installs
+- feat(pack): add optional `Icon PNG` field to `Build Standalone App...` (`iconPath` in `workspace.build`)
+- feat(dev): add `Workspace -> New App / Mod...` scaffold wizard (`workspace.new_app`) and inline `Ask Agent to Fix` button for mod errors
+- chore(ci): skip `CI` workflow on `chore(release):` commits and add `docs/marketplace.md`
+
 ## [v0.2.8] - 2027-01-01
 - fix(marketplace): asynchronously download and cache remote `iconUrl` PNGs into `~/.cache/a-ui/marketplace-icons/` (Windows: `%LOCALAPPDATA%\A-UI\marketplace-icons\`) so newly published Marketplace icons render without rebuilding
 
