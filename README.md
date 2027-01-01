@@ -15,6 +15,13 @@
   <img src="https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20macOS-informational?style=flat-square" alt="Platforms" />
 </p>
 
+> **A symbiotic native GPU host for AI agents.**  
+> Bring any agent (ACP, MCP, or OpenAI-compatible HTTP) — A-UI gives it:
+> - **Hands:** build and hot-reload live Python UI/2D/3D mods, isolated background services, and run terminal/git ops.
+> - **Eyes:** inspect exact live widget rects (`ui.inspect`) and capture GPU screenshots (`ui.screenshot`).
+> - **Touch:** move a visible cursor, click with ripple feedback, drag, scroll, type, and test its own UI (`ui.move`, `ui.click`, `ui.drag`, `ui.scroll`, `ui.type`, `ui.key`).
+> - **Memory:** workspace-isolated chats/layouts plus global mods, services, and config (`~/.config/a-ui/`).
+
 ## Features
 - **100% GPU-rendered** (`SDL3 + OpenGL 3`, zero Electron, zero WebView)
 - **Agnostic Agent Hub** (`AcpLink` for Antigravity, Kimi, OpenCode, Gemini + `HttpLink` for 9Router/Ollama/OpenRouter + custom `workspace/providers.json`)
