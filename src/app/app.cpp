@@ -1530,7 +1530,12 @@ void App::DrawMarketplacePanel() {
     };
     auto fetchRemote = [&]() {
         m_marketLoaded = true;
-        const std::string cmd = "python3 -c \"import urllib.request; print(urllib.request.urlopen(" + Json(m_marketUrl).dump() + ", timeout=6).read().decode('utf-8','replace'))\" 2>&1";
+        const std::string cmd =
+            "python3 - <<'PY'\n"
+            "import urllib.request\n"
+            "req = urllib.request.Request(" + Json(m_marketUrl).dump() + ", headers={'User-Agent': 'a-ui'})\n"
+            "print(urllib.request.urlopen(req, timeout=6).read().decode('utf-8', 'replace'))\n"
+            "PY\n";
         FILE* pipe = popen(cmd.c_str(), "r");
         std::string raw;
         if (pipe) {
@@ -1540,26 +1545,35 @@ void App::DrawMarketplacePanel() {
         }
         try {
             const Json parsed = Json::parse(raw);
-            if (parsed.is_array()) m_marketItems = parsed;
-        } catch (...) {
-            m_messages.push_back({"error", "Marketplace fetch failed. Using local catalog if available."});
+            if (parsed.is_array()) {
+                m_marketItems = parsed;
+                return;
+            }
+        } catch (...) {}
+        loadCatalog();
+        if (m_marketItems.empty()) {
+            m_messages.push_back({"error", "Marketplace fetch failed and no local catalog found."});
             m_scrollToBottom = true;
         }
     };
 
-    if (!m_marketLoaded) loadCatalog();
+    if (!m_marketLoaded) {
+        loadCatalog();
+        if (m_marketItems.empty()) fetchRemote();
+    }
 
-    ImGui::SetNextWindowSize(ImVec2(560.0f, 440.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(580.0f, 460.0f), ImGuiCond_FirstUseEver);
     ImGui::Begin("Marketplace", &m_showMarketplace);
 
-    ImGui::SetNextItemWidth(-160.0f);
+    ImGui::SetNextItemWidth(-84.0f);
     ImGui::InputTextWithHint("##mkt_filter", "Search mods...", &m_marketFilter);
     ImGui::SameLine();
-    if (ImGui::Button("Refresh")) fetchRemote();
+    if (ImGui::Button("Refresh", ImVec2(76.0f, 0.0f))) fetchRemote();
+    ImGui::TextDisabled("Install to:");
     ImGui::SameLine();
-    ImGui::RadioButton("Local", &m_marketScope, 0);
+    ImGui::RadioButton("Local (workspace)", &m_marketScope, 0);
     ImGui::SameLine();
-    ImGui::RadioButton("Global", &m_marketScope, 1);
+    ImGui::RadioButton("Global (all projects)", &m_marketScope, 1);
 
     ImGui::Separator();
     const Json installed = m_mods.DescribeMods();
