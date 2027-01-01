@@ -2,6 +2,10 @@
 
 All notable changes to A-UI are documented here.
 
+## [v0.2.12] - 2027-01-01
+- fix(fs): fall back to `app.Options().workspace` when `fs.list` receives empty or missing `"workspace"` path (prevents error loops when opening projects via `aui .`)
+- fix(marketplace): change `file_browser_git_diff.py` default root path from `"workspace"` to `"."`
+
 ## [v0.2.11] - 2027-01-01
 - fix(standalone): prevent accidental closing/bricking of mod panels in standalone mode (`frameless` forces `panel.open = true` and hides close `×`)
 - feat(pack): add `includeGlobals` flag in `app.json` (defaults to `false` when `showWorkbench: false`) so standalone apps don't load personal global mods/services
