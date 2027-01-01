@@ -1206,6 +1206,70 @@ void App::RegisterCoreOperations() {
             return {{"path", dir}, {"diff", std::move(out)}};
         },
     });
+
+    m_registry.Register({
+        "git.repos",
+        "Discover git repositories and submodules under a monorepo root (defaults to workspace/).",
+        {
+            {"type", "object"},
+            {"properties", {{"path", {{"type", "string"}}}}},
+            {"additionalProperties", false},
+        },
+        OperationEffect::Reads,
+        [](App& app, const Json& params) -> Json {
+            const std::filesystem::path root = params.value("path", app.Options().workspace.string());
+            Json repos = Json::array();
+            std::error_code ec;
+            if (std::filesystem::exists(root / ".git", ec)) {
+                repos.push_back(root.string());
+            }
+            if (std::filesystem::is_directory(root, ec)) {
+                for (auto it = std::filesystem::recursive_directory_iterator(root, std::filesystem::directory_options::skip_permission_denied, ec);
+                     it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
+                    if (it.depth() > 3) { it.disable_recursion_pending(); continue; }
+                    if (it->path().filename() == ".git") {
+                        const std::string parent = it->path().parent_path().string();
+                        if (parent != root.string()) repos.push_back(parent);
+                        it.disable_recursion_pending();
+                    }
+                }
+            }
+            return {{"root", root.string()}, {"repos", std::move(repos)}};
+        },
+    });
+
+    m_registry.Register({
+        "git.push_all",
+        "Push all nested git repositories/submodules first, then the root repository (monorepo-safe).",
+        {
+            {"type", "object"},
+            {"properties", {{"path", {{"type", "string"}}}}},
+            {"additionalProperties", false},
+        },
+        OperationEffect::Changes,
+        [](App& app, const Json& params) -> Json {
+            const Json discovered = app.Registry().Call(app, "git.repos", params);
+            Json results = Json::array();
+            const Json repos = discovered.value("repos", Json::array());
+            std::vector<std::string> ordered;
+            for (const Json& r : repos) if (r.is_string()) ordered.push_back(r.get<std::string>());
+            std::sort(ordered.begin(), ordered.end(), [](const std::string& a, const std::string& b) { return a.size() > b.size(); });
+            for (const std::string& repoPath : ordered) {
+                const std::string cmd = "git -C \"" + repoPath + "\" push 2>&1";
+                FILE* pipe = popen(cmd.c_str(), "r");
+                std::string out;
+                int rc = -1;
+                if (pipe) {
+                    char buf[1024];
+                    while (fgets(buf, sizeof(buf), pipe)) out += buf;
+                    rc = pclose(pipe);
+                }
+                results.push_back({{"path", repoPath}, {"ok", rc == 0}, {"output", std::move(out)}});
+            }
+            return {{"results", std::move(results)}};
+        },
+    });
+
     m_registry.Register({
         "settings.open",
         "Open the A-UI Settings panel.",
