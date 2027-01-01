@@ -558,8 +558,19 @@ void App::Tick() {
         }
     }
     if (m_terminal) {
-        for (const std::string& line : m_terminal->ReadLines()) {
-            m_terminalLines.push_back(line);
+        for (const std::string& raw : m_terminal->ReadLines()) {
+            // Strip ANSI escape sequences so shell prompts and git output read cleanly.
+            std::string clean;
+            clean.reserve(raw.size());
+            for (size_t i = 0; i < raw.size(); ++i) {
+                if (raw[i] == '\x1b' && i + 1 < raw.size() && raw[i + 1] == '[') {
+                    i += 2;
+                    while (i < raw.size() && !(raw[i] >= '@' && raw[i] <= '~')) ++i;
+                    continue;
+                }
+                if (raw[i] != '\r') clean.push_back(raw[i]);
+            }
+            m_terminalLines.push_back(std::move(clean));
             if (m_terminalLines.size() > 500) {
                 m_terminalLines.erase(m_terminalLines.begin(), m_terminalLines.begin() + static_cast<std::ptrdiff_t>(m_terminalLines.size() - 500));
             }
@@ -1232,6 +1243,86 @@ void App::RegisterCoreOperations() {
             else app.Mods().SetPanelStates({{name, open}});
             app.SaveState();
             return {{"ok", true}, {"name", name}, {"open", open}};
+        },
+    });
+
+    // ─── Third-party mod installer & cross-chat messaging ────────────────────
+
+    m_registry.Register({
+        "mod.install",
+        "Download a third-party Python mod (.py URL, e.g. GitHub raw) into local workspace/mods/ or global ~/.config/a-ui/mods/ and hot-reload it.",
+        {
+            {"type", "object"},
+            {"properties", {
+                {"name", {{"type", "string"}, {"description", "Mod filename without .py"}}},
+                {"url", {{"type", "string"}, {"description", "Direct HTTPS URL to the .py mod file"}}},
+                {"scope", {{"type", "string"}, {"enum", Json::array({"local", "global"})}}},
+            }},
+            {"required", Json::array({"name", "url"})},
+            {"additionalProperties", false},
+        },
+        OperationEffect::Changes,
+        [](App& app, const Json& params) -> Json {
+            const std::string name = params.value("name", "");
+            const std::string url = params.value("url", "");
+            const std::string scope = params.value("scope", "local");
+            if (name.empty() || name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != std::string::npos) {
+                throw std::runtime_error("Invalid mod name");
+            }
+            if (!url.starts_with("https://") && !url.starts_with("http://")) {
+                throw std::runtime_error("Mod URL must start with https:// or http://");
+            }
+            std::filesystem::path targetDir = app.Options().workspace / "mods";
+            if (scope == "global") {
+#if defined(_WIN32)
+                if (const char* ad = std::getenv("APPDATA")) targetDir = std::filesystem::path(ad) / "A-UI" / "mods";
+#else
+                if (const char* h = std::getenv("HOME")) targetDir = std::filesystem::path(h) / ".config" / "a-ui" / "mods";
+#endif
+            }
+            std::error_code ec;
+            std::filesystem::create_directories(targetDir, ec);
+            const std::filesystem::path dest = targetDir / (name + ".py");
+            const std::string cmd = "python3 -c \"import urllib.request; urllib.request.urlretrieve(" + Json(url).dump() + ", " + Json(dest.string()).dump() + ")\" 2>&1";
+            if (std::system(cmd.c_str()) != 0) throw std::runtime_error("Failed to download mod from " + url);
+            app.Mods().ReloadAll();
+            return {{"ok", true}, {"name", name}, {"path", dest.string()}, {"scope", scope}};
+        },
+    });
+
+    m_registry.Register({
+        "chat.send_to",
+        "Send a message to another saved chat by id (enables cross-chat collaboration between agents and mods).",
+        {
+            {"type", "object"},
+            {"properties", {
+                {"chatId", {{"type", "string"}}},
+                {"role", {{"type", "string"}, {"enum", Json::array({"system", "user", "assistant"})}}},
+                {"text", {{"type", "string"}}},
+            }},
+            {"required", Json::array({"chatId", "text"})},
+            {"additionalProperties", false},
+        },
+        OperationEffect::Changes,
+        [](App& app, const Json& params) -> Json {
+            const std::string cid = params.value("chatId", "");
+            const std::string role = params.value("role", "system");
+            const std::string text = params.value("text", "");
+            if (cid == app.m_activeChatId) {
+                app.Messages().push_back({role, text});
+                app.m_scrollToBottom = true;
+                app.SaveActiveChat();
+                return {{"ok", true}, {"chatId", cid}, {"delivered", "active"}};
+            }
+            const std::filesystem::path path = app.Options().workspace / "chats" / (cid + ".json");
+            std::ifstream in(path);
+            if (!in) throw std::runtime_error("Chat not found: " + cid);
+            Json j = Json::parse(in);
+            if (!j.contains("messages") || !j["messages"].is_array()) j["messages"] = Json::array();
+            j["messages"].push_back({{"role", role}, {"text", text}});
+            std::ofstream out(path, std::ios::trunc);
+            out << j.dump(2) << "\n";
+            return {{"ok", true}, {"chatId", cid}, {"delivered", "saved"}};
         },
     });
 }

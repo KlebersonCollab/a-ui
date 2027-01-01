@@ -1,11 +1,13 @@
 #include "app/app.h"
 #include "platform/gpu.h"
 #include "ui/theme.h"
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <string>
+#include <thread>
 
 namespace {
 
@@ -71,6 +73,7 @@ void PrintHelp() {
               << "  --operations   Print the exposed operation registry as JSON\n"
               << "  --register     Install `aui` command into your user bin directory\n"
               << "  --safe         Start kernel without loading mods or services\n"
+              << "  --headless     Run background host (IPC + services + ACP) without a GPU window\n"
               << "  --help         Show this help\n";
 }
 
@@ -79,6 +82,7 @@ void PrintHelp() {
 int main(int argc, char** argv) {
     aui::RuntimeOptions options;
     bool printOperations = false;
+    bool headless = false;
 
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
@@ -93,6 +97,8 @@ int main(int argc, char** argv) {
             printOperations = true;
         } else if (arg == "--safe") {
             options.safeMode = true;
+        } else if (arg == "--headless") {
+            headless = true;
         } else if (!arg.starts_with("-")) {
             options.workspace = arg;
         }
@@ -113,6 +119,14 @@ int main(int argc, char** argv) {
     }
 
     app.StartRuntimeServices();
+
+    if (headless) {
+        std::cout << "A-UI headless host running (IPC: " << app.SocketPath() << "). Press Ctrl+C to stop.\n";
+        for (;;) {
+            app.Tick();
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+    }
 
     aui::GpuWindow* window = aui::CreateGpuWindow();
     std::string error;
