@@ -6,5 +6,13 @@
     "author": "A-UI",
     "description": "Minimal example mod with a live button, counter state, and Settings entry.",
     "url": "https://raw.githubusercontent.com/KlebersonCollab/a-ui/master/python/mods/examples/hello_counter.py"
+  },
+  {
+    "id": "file_browser_git_diff",
+    "name": "Navegador de Arquivos & Git Diff",
+    "version": "0.1.0",
+    "author": "KlebersonCollab",
+    "description": "Explorador de arquivos com árvore, abas, breadcrumbs, indent guides, badges Git, visualizador de código e diff integrado.",
+    "url": "https://raw.githubusercontent.com/KlebersonCollab/a-ui/master/marketplace/mods/file-browser_git-diff/file_browser_git_diff.py"
   }
 ]
