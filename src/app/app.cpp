@@ -1122,6 +1122,118 @@ void App::RegisterCoreOperations() {
             return {{"ok", true}};
         },
     });
+
+    m_registry.Register({
+        "terminal.read",
+        "Read recent output lines from the integrated Terminal panel.",
+        {
+            {"type", "object"},
+            {"properties", {{"limit", {{"type", "integer"}, {"description", "Max lines to return (default 50)"}}}}},
+            {"additionalProperties", false},
+        },
+        OperationEffect::Reads,
+        [](App& app, const Json& params) -> Json {
+            const int limit = std::max(1, params.value("limit", 50));
+            const size_t total = app.m_terminalLines.size();
+            const size_t start = total > static_cast<size_t>(limit) ? (total - static_cast<size_t>(limit)) : 0;
+            Json lines = Json::array();
+            for (size_t i = start; i < total; ++i) lines.push_back(app.m_terminalLines[i]);
+            return {{"lines", std::move(lines)}, {"total", total}};
+        },
+    });
+
+    m_registry.Register({
+        "settings.get",
+        "Read current A-UI settings (accent, githubRepo, provider, mode, model, bypassPermissions, panels, modSettings).",
+        {{"type", "object"}, {"properties", Json::object()}, {"additionalProperties", false}},
+        OperationEffect::Reads,
+        [](App& app, const Json&) -> Json {
+            char hex[10] = {};
+            std::snprintf(hex, sizeof(hex), "#%02x%02x%02x",
+                          static_cast<int>(app.Theme().accent[0] * 255.0f + 0.5f),
+                          static_cast<int>(app.Theme().accent[1] * 255.0f + 0.5f),
+                          static_cast<int>(app.Theme().accent[2] * 255.0f + 0.5f));
+            return {
+                {"accent", std::string(hex)},
+                {"githubRepo", app.m_githubRepo},
+                {"provider", app.m_activeProvider},
+                {"mode", app.m_agent ? app.m_agent->CurrentMode() : app.m_savedMode},
+                {"model", app.m_agent ? app.m_agent->CurrentModel() : app.m_savedModel},
+                {"bypassPermissions", app.m_agent ? app.m_agent->BypassPermissions() : app.m_savedBypass},
+                {"panels", {{"registry", app.m_showRegistry}, {"services", app.m_showServices}, {"mods", app.m_showMods}, {"terminal", app.m_showTerminal}, {"settings", app.m_showSettings}}},
+                {"modSettings", app.Mods().GetModSettings()},
+            };
+        },
+    });
+
+    m_registry.Register({
+        "settings.set",
+        "Update A-UI settings (accent, githubRepo, bypassPermissions, or modSettings) and persist to workspace/state.json.",
+        {
+            {"type", "object"},
+            {"properties", {
+                {"accent", {{"type", "string"}}},
+                {"githubRepo", {{"type", "string"}}},
+                {"bypassPermissions", {{"type", "boolean"}}},
+                {"modSettings", {{"type", "object"}}},
+            }},
+            {"additionalProperties", false},
+        },
+        OperationEffect::Changes,
+        [](App& app, const Json& params) -> Json {
+            if (params.contains("accent") && params["accent"].is_string()) {
+                if (ParseHexColor(params["accent"].get<std::string>(), app.Theme().accent)) {
+                    ApplyTheme(app.Theme());
+                }
+            }
+            if (params.contains("githubRepo") && params["githubRepo"].is_string()) {
+                app.m_githubRepo = params["githubRepo"].get<std::string>();
+            }
+            if (params.contains("bypassPermissions") && params["bypassPermissions"].is_boolean()) {
+                app.m_savedBypass = params["bypassPermissions"].get<bool>();
+                if (app.m_agent) app.m_agent->SetBypassPermissions(app.m_savedBypass);
+            }
+            if (params.contains("modSettings") && params["modSettings"].is_object()) {
+                Json merged = app.Mods().GetModSettings();
+                for (const auto& [mod, kv] : params["modSettings"].items()) {
+                    if (!kv.is_object()) continue;
+                    for (const auto& [k, v] : kv.items()) merged[mod][k] = v;
+                }
+                app.Mods().SetModSettings(merged);
+            }
+            app.SaveState();
+            return {{"ok", true}};
+        },
+    });
+
+    m_registry.Register({
+        "panel.toggle",
+        "Open or close any core panel (registry, services, mods, terminal, settings) or Python mod panel by title.",
+        {
+            {"type", "object"},
+            {"properties", {
+                {"name", {{"type", "string"}}},
+                {"open", {{"type", "boolean"}}},
+            }},
+            {"required", Json::array({"name", "open"})},
+            {"additionalProperties", false},
+        },
+        OperationEffect::Changes,
+        [](App& app, const Json& params) -> Json {
+            const std::string name = params.value("name", "");
+            const bool open = params.value("open", true);
+            if (name == "registry") app.m_showRegistry = open;
+            else if (name == "services") app.m_showServices = open;
+            else if (name == "mods") app.m_showMods = open;
+            else if (name == "terminal") {
+                app.m_showTerminal = open;
+                if (open && (!app.m_terminal || !app.m_terminal->IsRunning())) app.StartTerminalShell();
+            } else if (name == "settings") app.m_showSettings = open;
+            else app.Mods().SetPanelStates({{name, open}});
+            app.SaveState();
+            return {{"ok", true}, {"name", name}, {"open", open}};
+        },
+    });
 }
 
 void App::Draw(const char* gpuBackend) {
