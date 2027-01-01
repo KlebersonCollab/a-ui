@@ -140,7 +140,22 @@ private:
     bool m_didStartupRemoteCheck = false;
     void ProcessAgentInputQueue();
     void DrawAgentCursorOverlay();
+    void RecordCoreWidget(const char* panel, const char* kind, const std::string& label);
+    Json AllInspectedWidgets(const std::string& filter = "") const;
 
+    struct CoreWidgetRect {
+        std::string panel;
+        std::string kind;
+        std::string label;
+        float x = 0.0f, y = 0.0f, w = 0.0f, h = 0.0f;
+    };
+    struct AgentCursorState {
+        float x = -100.0f;
+        float y = -100.0f;
+        float ripple = 0.0f;
+        std::string color = {};
+        std::chrono::steady_clock::time_point lastActive{};
+    };
     struct AgentInputStep {
         enum Kind { Move, MouseDown, MouseUp, Scroll, TypeText, KeyDown, KeyUp } kind = Move;
         float x = 0.0f, y = 0.0f;
@@ -149,13 +164,14 @@ private:
         int key = 0;
         bool ctrl = false, shift = false, alt = false;
         std::string text = {};
+        std::string agent = {};
+        std::string color = {};
         bool clickRipple = false;
     };
+    std::vector<CoreWidgetRect> m_coreWidgets;
     std::vector<AgentInputStep> m_inputQueue;
-    float m_agentCursorX = -100.0f;
-    float m_agentCursorY = -100.0f;
-    float m_agentClickRipple = 0.0f;
-    std::chrono::steady_clock::time_point m_lastAgentInputTime{};
+    std::map<std::string, AgentCursorState> m_agentCursors;
+    std::string m_lastAgentName = "agent";
     std::string m_selectedServiceLogs;
     bool m_runtimeStarted = false;
     bool m_streamingAssistant = false;

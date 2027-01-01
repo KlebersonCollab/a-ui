@@ -1643,7 +1643,7 @@ void App::RegisterCoreOperations() {
 
     m_registry.Register({
         "ui.inspect",
-        "Inspect live mod widgets drawn in the last frame with exact screen bounding boxes and centers (cx, cy) so the agent can click precisely without guessing screenshot coordinates.",
+        "Inspect live mod AND core panel widgets drawn in the last frame with exact screen bounding boxes and centers (cx, cy).",
         {
             {"type", "object"},
             {"properties", {{"filter", {{"type", "string"}, {"description", "Optional substring filter on panel, kind, or label."}}}}},
@@ -1653,21 +1653,89 @@ void App::RegisterCoreOperations() {
         [](App& app, const Json& params) -> Json {
             const std::string filter = params.value("filter", "");
             const ImVec2 disp = ImGui::GetIO().DisplaySize;
+            Json cursors = Json::object();
+            for (const auto& [name, st] : app.m_agentCursors) {
+                cursors[name] = {{"x", st.x}, {"y", st.y}, {"color", st.color}};
+            }
             return {
                 {"windowWidth", disp.x},
                 {"windowHeight", disp.y},
-                {"cursor", {{"x", app.m_agentCursorX}, {"y", app.m_agentCursorY}}},
-                {"widgets", app.Mods().InspectWidgets(filter)},
+                {"cursors", cursors},
+                {"widgets", app.AllInspectedWidgets(filter)},
+            };
+        },
+    });
+
+    m_registry.Register({
+        "ui.click_label",
+        "Find a live widget (mod or core panel) by label and click its center in one turn with a visible named/colored cursor.",
+        {
+            {"type", "object"},
+            {"properties", {
+                {"label", {{"type", "string"}}},
+                {"panel", {{"type", "string"}}},
+                {"button", {{"type", "integer"}}},
+                {"agent", {{"type", "string"}}},
+                {"color", {{"type", "string"}}},
+            }},
+            {"required", Json::array({"label"})},
+            {"additionalProperties", false},
+        },
+        OperationEffect::UsesWindow,
+        [](App& app, const Json& params) -> Json {
+            const std::string wantLabel = params["label"].get<std::string>();
+            const std::string wantPanel = params.value("panel", "");
+            const int btn = std::clamp(params.value("button", 0), 0, 2);
+            const std::string agent = params.value("agent", "agent");
+            const std::string color = params.value("color", "");
+
+            auto toLower = [](std::string s) {
+                std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                return s;
+            };
+            const std::string wl = toLower(wantLabel);
+            const std::string wp = toLower(wantPanel);
+            const Json widgets = app.AllInspectedWidgets();
+
+            const Json* exactMatch = nullptr;
+            const Json* subMatch = nullptr;
+            for (const Json& w : widgets) {
+                if (!wp.empty() && toLower(w.value("panel", "")).find(wp) == std::string::npos) continue;
+                const std::string lbl = toLower(w.value("label", ""));
+                if (lbl == wl) { exactMatch = &w; break; }
+                if (!subMatch && lbl.find(wl) != std::string::npos) subMatch = &w;
+            }
+            const Json* hit = exactMatch ? exactMatch : subMatch;
+            if (!hit) throw std::runtime_error("Widget not found for label: " + wantLabel);
+
+            const float cx = (*hit)["cx"].get<float>();
+            const float cy = (*hit)["cy"].get<float>();
+            app.m_inputQueue.push_back({.kind = App::AgentInputStep::Move, .x = cx, .y = cy, .agent = agent, .color = color});
+            app.m_inputQueue.push_back({.kind = App::AgentInputStep::MouseDown, .x = cx, .y = cy, .button = btn, .agent = agent, .color = color, .clickRipple = true});
+            app.m_inputQueue.push_back({.kind = App::AgentInputStep::MouseUp, .x = cx, .y = cy, .button = btn, .agent = agent, .color = color});
+            return {
+                {"ok", true},
+                {"panel", (*hit)["panel"]},
+                {"kind", (*hit)["kind"]},
+                {"label", (*hit)["label"]},
+                {"x", cx},
+                {"y", cy},
+                {"agent", agent},
             };
         },
     });
 
     m_registry.Register({
         "ui.move",
-        "Move the visible agent cursor to screen coordinates (x, y).",
+        "Move a visible agent cursor to screen coordinates (x, y).",
         {
             {"type", "object"},
-            {"properties", {{"x", {{"type", "number"}}}, {"y", {{"type", "number"}}}}},
+            {"properties", {
+                {"x", {{"type", "number"}}},
+                {"y", {{"type", "number"}}},
+                {"agent", {{"type", "string"}}},
+                {"color", {{"type", "string"}}},
+            }},
             {"required", Json::array({"x", "y"})},
             {"additionalProperties", false},
         },
@@ -1675,20 +1743,24 @@ void App::RegisterCoreOperations() {
         [](App& app, const Json& params) -> Json {
             const float x = params["x"].get<float>();
             const float y = params["y"].get<float>();
-            app.m_inputQueue.push_back({.kind = App::AgentInputStep::Move, .x = x, .y = y});
-            return {{"ok", true}, {"x", x}, {"y", y}};
+            const std::string agent = params.value("agent", "agent");
+            const std::string color = params.value("color", "");
+            app.m_inputQueue.push_back({.kind = App::AgentInputStep::Move, .x = x, .y = y, .agent = agent, .color = color});
+            return {{"ok", true}, {"x", x}, {"y", y}, {"agent", agent}};
         },
     });
 
     m_registry.Register({
         "ui.click",
-        "Move the visible agent cursor to (x, y) and click (with an animated ripple so the user can watch). button: 0=left, 1=right, 2=middle.",
+        "Move a visible agent cursor to (x, y) and click with an animated ripple. button: 0=left, 1=right, 2=middle.",
         {
             {"type", "object"},
             {"properties", {
                 {"x", {{"type", "number"}}},
                 {"y", {{"type", "number"}}},
                 {"button", {{"type", "integer"}}},
+                {"agent", {{"type", "string"}}},
+                {"color", {{"type", "string"}}},
             }},
             {"required", Json::array({"x", "y"})},
             {"additionalProperties", false},
@@ -1698,16 +1770,18 @@ void App::RegisterCoreOperations() {
             const float x = params["x"].get<float>();
             const float y = params["y"].get<float>();
             const int btn = std::clamp(params.value("button", 0), 0, 2);
-            app.m_inputQueue.push_back({.kind = App::AgentInputStep::Move, .x = x, .y = y});
-            app.m_inputQueue.push_back({.kind = App::AgentInputStep::MouseDown, .x = x, .y = y, .button = btn, .clickRipple = true});
-            app.m_inputQueue.push_back({.kind = App::AgentInputStep::MouseUp, .x = x, .y = y, .button = btn});
-            return {{"ok", true}, {"x", x}, {"y", y}, {"button", btn}};
+            const std::string agent = params.value("agent", "agent");
+            const std::string color = params.value("color", "");
+            app.m_inputQueue.push_back({.kind = App::AgentInputStep::Move, .x = x, .y = y, .agent = agent, .color = color});
+            app.m_inputQueue.push_back({.kind = App::AgentInputStep::MouseDown, .x = x, .y = y, .button = btn, .agent = agent, .color = color, .clickRipple = true});
+            app.m_inputQueue.push_back({.kind = App::AgentInputStep::MouseUp, .x = x, .y = y, .button = btn, .agent = agent, .color = color});
+            return {{"ok", true}, {"x", x}, {"y", y}, {"button", btn}, {"agent", agent}};
         },
     });
 
     m_registry.Register({
         "ui.drag",
-        "Smoothly drag the visible agent cursor from (x1, y1) to (x2, y2) (great for sliders, 3D orbit, 2D canvas pan, drag & drop).",
+        "Smoothly drag a visible agent cursor from (x1, y1) to (x2, y2).",
         {
             {"type", "object"},
             {"properties", {
@@ -1717,6 +1791,8 @@ void App::RegisterCoreOperations() {
                 {"y2", {{"type", "number"}}},
                 {"button", {{"type", "integer"}}},
                 {"steps", {{"type", "integer"}}},
+                {"agent", {{"type", "string"}}},
+                {"color", {{"type", "string"}}},
             }},
             {"required", Json::array({"x1", "y1", "x2", "y2"})},
             {"additionalProperties", false},
@@ -1729,14 +1805,16 @@ void App::RegisterCoreOperations() {
             const float y2 = params["y2"].get<float>();
             const int btn = std::clamp(params.value("button", 0), 0, 2);
             const int steps = std::clamp(params.value("steps", 10), 2, 40);
-            app.m_inputQueue.push_back({.kind = App::AgentInputStep::Move, .x = x1, .y = y1});
-            app.m_inputQueue.push_back({.kind = App::AgentInputStep::MouseDown, .x = x1, .y = y1, .button = btn, .clickRipple = true});
+            const std::string agent = params.value("agent", "agent");
+            const std::string color = params.value("color", "");
+            app.m_inputQueue.push_back({.kind = App::AgentInputStep::Move, .x = x1, .y = y1, .agent = agent, .color = color});
+            app.m_inputQueue.push_back({.kind = App::AgentInputStep::MouseDown, .x = x1, .y = y1, .button = btn, .agent = agent, .color = color, .clickRipple = true});
             for (int i = 1; i <= steps; ++i) {
                 const float t = static_cast<float>(i) / static_cast<float>(steps);
-                app.m_inputQueue.push_back({.kind = App::AgentInputStep::Move, .x = x1 + (x2 - x1) * t, .y = y1 + (y2 - y1) * t});
+                app.m_inputQueue.push_back({.kind = App::AgentInputStep::Move, .x = x1 + (x2 - x1) * t, .y = y1 + (y2 - y1) * t, .agent = agent, .color = color});
             }
-            app.m_inputQueue.push_back({.kind = App::AgentInputStep::MouseUp, .x = x2, .y = y2, .button = btn});
-            return {{"ok", true}, {"from", Json::array({x1, y1})}, {"to", Json::array({x2, y2})}};
+            app.m_inputQueue.push_back({.kind = App::AgentInputStep::MouseUp, .x = x2, .y = y2, .button = btn, .agent = agent, .color = color});
+            return {{"ok", true}, {"from", Json::array({x1, y1})}, {"to", Json::array({x2, y2})}, {"agent", agent}};
         },
     });
 
@@ -1824,29 +1902,75 @@ void App::RegisterCoreOperations() {
     });
 }
 
+void App::RecordCoreWidget(const char* panel, const char* kind, const std::string& label) {
+    const ImVec2 mn = ImGui::GetItemRectMin();
+    const ImVec2 mx = ImGui::GetItemRectMax();
+    const float w = mx.x - mn.x;
+    const float h = mx.y - mn.y;
+    if (w <= 0.0f || h <= 0.0f || m_coreWidgets.size() >= 512) return;
+    m_coreWidgets.push_back({panel, kind, label, mn.x, mn.y, w, h});
+}
+
+Json App::AllInspectedWidgets(const std::string& filter) const {
+    Json out = m_mods.InspectWidgets(filter);
+    std::string lowFilter = filter;
+    std::transform(lowFilter.begin(), lowFilter.end(), lowFilter.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    for (const CoreWidgetRect& w : m_coreWidgets) {
+        if (!lowFilter.empty()) {
+            std::string hay = w.panel + " " + w.kind + " " + w.label;
+            std::transform(hay.begin(), hay.end(), hay.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (hay.find(lowFilter) == std::string::npos) continue;
+        }
+        out.push_back({
+            {"panel", w.panel},
+            {"kind", w.kind},
+            {"label", w.label},
+            {"x", w.x},
+            {"y", w.y},
+            {"w", w.w},
+            {"h", w.h},
+            {"cx", w.x + w.w * 0.5f},
+            {"cy", w.y + w.h * 0.5f},
+        });
+    }
+    return out;
+}
+
 void App::ProcessAgentInputQueue() {
     if (m_inputQueue.empty()) return;
     ImGuiIO& io = ImGui::GetIO();
     const AgentInputStep step = m_inputQueue.front();
     m_inputQueue.erase(m_inputQueue.begin());
-    m_lastAgentInputTime = std::chrono::steady_clock::now();
+
+    static const char* kPalette[] = {"#5a9ef5", "#34d399", "#f59e0b", "#f472b6", "#a78bfa", "#38bdf8"};
+    const std::string agentName = step.agent.empty() ? m_lastAgentName : step.agent;
+    m_lastAgentName = agentName;
+    AgentCursorState& cur = m_agentCursors[agentName];
+    if (!step.color.empty()) {
+        cur.color = step.color;
+    } else if (cur.color.empty()) {
+        size_t h = 0;
+        for (unsigned char c : agentName) h = h * 31 + c;
+        cur.color = kPalette[h % (sizeof(kPalette) / sizeof(kPalette[0]))];
+    }
+    cur.lastActive = std::chrono::steady_clock::now();
 
     switch (step.kind) {
         case AgentInputStep::Move:
-            m_agentCursorX = step.x;
-            m_agentCursorY = step.y;
+            cur.x = step.x;
+            cur.y = step.y;
             io.AddMousePosEvent(step.x, step.y);
             break;
         case AgentInputStep::MouseDown:
-            m_agentCursorX = step.x;
-            m_agentCursorY = step.y;
+            cur.x = step.x;
+            cur.y = step.y;
             io.AddMousePosEvent(step.x, step.y);
             io.AddMouseButtonEvent(step.button, true);
-            if (step.clickRipple) m_agentClickRipple = 1.0f;
+            if (step.clickRipple) cur.ripple = 1.0f;
             break;
         case AgentInputStep::MouseUp:
-            m_agentCursorX = step.x;
-            m_agentCursorY = step.y;
+            cur.x = step.x;
+            cur.y = step.y;
             io.AddMousePosEvent(step.x, step.y);
             io.AddMouseButtonEvent(step.button, false);
             break;
@@ -1872,36 +1996,48 @@ void App::ProcessAgentInputQueue() {
 }
 
 void App::DrawAgentCursorOverlay() {
-    if (m_agentCursorX < 0.0f || m_agentCursorY < 0.0f) return;
-    const auto elapsed = std::chrono::duration<float>(std::chrono::steady_clock::now() - m_lastAgentInputTime).count();
-    if (elapsed > 4.0f && m_inputQueue.empty()) return;
-
+    if (m_agentCursors.empty()) return;
     ImDrawList* fg = ImGui::GetForegroundDrawList();
-    const float alpha = elapsed > 3.0f ? std::clamp(4.0f - elapsed, 0.0f, 1.0f) : 1.0f;
-    const ImVec2 p(m_agentCursorX, m_agentCursorY);
+    const auto now = std::chrono::steady_clock::now();
+    for (auto& [name, cur] : m_agentCursors) {
+        if (cur.x < 0.0f || cur.y < 0.0f) continue;
+        const float elapsed = std::chrono::duration<float>(now - cur.lastActive).count();
+        if (elapsed > 4.0f && m_inputQueue.empty()) continue;
 
-    if (m_agentClickRipple > 0.01f) {
-        const float radius = 8.0f + (1.0f - m_agentClickRipple) * 28.0f;
-        fg->AddCircle(p, radius, IM_COL32(90, 158, 245, static_cast<int>(m_agentClickRipple * 220.0f)), 24, 2.5f);
-        m_agentClickRipple = std::max(0.0f, m_agentClickRipple - ImGui::GetIO().DeltaTime * 2.4f);
+        float rgb[4] = {0.35f, 0.62f, 0.96f, 1.0f};
+        ParseHexColor(cur.color, rgb);
+        const int r = static_cast<int>(rgb[0] * 255.0f);
+        const int g = static_cast<int>(rgb[1] * 255.0f);
+        const int b = static_cast<int>(rgb[2] * 255.0f);
+
+        const float alpha = elapsed > 3.0f ? std::clamp(4.0f - elapsed, 0.0f, 1.0f) : 1.0f;
+        const ImVec2 p(cur.x, cur.y);
+
+        if (cur.ripple > 0.01f) {
+            const float radius = 8.0f + (1.0f - cur.ripple) * 28.0f;
+            fg->AddCircle(p, radius, IM_COL32(r, g, b, static_cast<int>(cur.ripple * 220.0f)), 24, 2.5f);
+            cur.ripple = std::max(0.0f, cur.ripple - ImGui::GetIO().DeltaTime * 2.4f);
+        }
+
+        const ImU32 fill = IM_COL32(r, g, b, static_cast<int>(240.0f * alpha));
+        const ImU32 outline = IM_COL32(15, 18, 24, static_cast<int>(230.0f * alpha));
+        const ImVec2 tri[3] = {p, ImVec2(p.x + 14.0f, p.y + 8.0f), ImVec2(p.x + 6.0f, p.y + 15.0f)};
+        fg->AddTriangleFilled(tri[0], tri[1], tri[2], fill);
+        fg->AddTriangle(tri[0], tri[1], tri[2], outline, 1.5f);
+
+        const ImVec2 badgePos(p.x + 14.0f, p.y + 14.0f);
+        const ImVec2 textSz = ImGui::CalcTextSize(name.c_str());
+        fg->AddRectFilled(badgePos, ImVec2(badgePos.x + textSz.x + 10.0f, badgePos.y + textSz.y + 4.0f),
+                          IM_COL32(18, 22, 30, static_cast<int>(225.0f * alpha)), 4.0f);
+        fg->AddRect(badgePos, ImVec2(badgePos.x + textSz.x + 10.0f, badgePos.y + textSz.y + 4.0f),
+                    IM_COL32(r, g, b, static_cast<int>(180.0f * alpha)), 4.0f, 0, 1.0f);
+        fg->AddText(ImVec2(badgePos.x + 5.0f, badgePos.y + 2.0f),
+                    IM_COL32(235, 240, 248, static_cast<int>(245.0f * alpha)), name.c_str());
     }
-
-    // Crisp pointer arrow + subtle "agent" pill
-    const ImU32 fill = IM_COL32(90, 158, 245, static_cast<int>(240.0f * alpha));
-    const ImU32 outline = IM_COL32(15, 18, 24, static_cast<int>(230.0f * alpha));
-    const ImVec2 tri[3] = {p, ImVec2(p.x + 14.0f, p.y + 8.0f), ImVec2(p.x + 6.0f, p.y + 15.0f)};
-    fg->AddTriangleFilled(tri[0], tri[1], tri[2], fill);
-    fg->AddTriangle(tri[0], tri[1], tri[2], outline, 1.5f);
-
-    const ImVec2 badgePos(p.x + 14.0f, p.y + 14.0f);
-    const ImVec2 textSz = ImGui::CalcTextSize("agent");
-    fg->AddRectFilled(badgePos, ImVec2(badgePos.x + textSz.x + 10.0f, badgePos.y + textSz.y + 4.0f),
-                      IM_COL32(25, 32, 46, static_cast<int>(220.0f * alpha)), 4.0f);
-    fg->AddText(ImVec2(badgePos.x + 5.0f, badgePos.y + 2.0f),
-                IM_COL32(180, 215, 255, static_cast<int>(245.0f * alpha)), "agent");
 }
 
 void App::Draw(const char* gpuBackend) {
+    m_coreWidgets.clear();
     ProcessAgentInputQueue();
     Tick();
     if (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_K, false)) {
@@ -2850,6 +2986,7 @@ void App::DrawChatPanel(const char* gpuBackend) {
         "Message Antigravity (Ctrl+V: image/audio/video/file), or /ops, /theme #RRGGBB...",
         &m_input,
         ImGuiInputTextFlags_EnterReturnsTrue);
+    RecordCoreWidget("Chat", "input", "chat_input");
     ImGui::SameLine();
     if (ImGui::Button("Media", ImVec2(64.0f, 0.0f))) {
         if (!tryPasteMedia()) {
@@ -2857,16 +2994,19 @@ void App::DrawChatPanel(const char* gpuBackend) {
             m_scrollToBottom = true;
         }
     }
+    RecordCoreWidget("Chat", "button", "Media");
     ImGui::SameLine();
     if (ImGui::Button("Send", ImVec2(76.0f, 0.0f)) || submitted) {
         SubmitPrompt();
         ImGui::SetKeyboardFocusHere(-1);
     }
+    RecordCoreWidget("Chat", "button", "Send");
     if (active) {
         ImGui::SameLine();
         if (ImGui::Button("Stop", ImVec2(76.0f, 0.0f))) {
             m_agent->Cancel();
         }
+        RecordCoreWidget("Chat", "button", "Stop");
     }
 
     const std::string status = m_agent ? m_agent->StatusText() : "disconnected";
@@ -3017,6 +3157,7 @@ void App::DrawModsPanel() {
     if (ImGui::Button("Reload All")) {
         m_mods.ReloadAll();
     }
+    RecordCoreWidget("Mods (Python)", "button", "Reload All");
     ImGui::Separator();
     const Json mods = m_mods.DescribeMods();
     if (mods.empty()) {

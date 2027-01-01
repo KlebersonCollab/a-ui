@@ -27,7 +27,7 @@ class TestAuiCli(unittest.TestCase):
             "registry.list", "mod.list", "mod.write", "mod.reload",
             "service.list", "service.create", "service.start", "service.stop",
             "settings.get", "settings.set", "ui.theme.set_accent",
-            "ui.inspect", "ui.move", "ui.click", "ui.drag", "ui.scroll", "ui.type", "ui.key",
+            "ui.inspect", "ui.click_label", "ui.move", "ui.click", "ui.drag", "ui.scroll", "ui.type", "ui.key",
         ):
             self.assertIn(required, names)
 

@@ -12,8 +12,16 @@ import sys
 
 PROTOCOL_VERSIONS = ("2025-03-26", "2024-11-05")
 SOCKET_PATH = os.environ.get("AUI_SOCKET", "")
+MCP_MODE = os.environ.get("AUI_MCP_MODE", "compact").strip().lower()
 
 INSTRUCTIONS = """Controls A-UI, a live malleable GPU-rendered workbench (C++23 + Dear ImGui + Python 3.14).
+
+PROGRAMMATIC TOOL CALLING (DEFAULT — 3 COMPACT TOOLS):
+By default A-UI exposes 3 meta-tools to avoid context bloat and multi-turn ping-pong:
+  - `aui_search(query?)`: discover any of the 43+ operations & JSON schemas on demand.
+  - `aui_exec(code)`: run a Python snippet with `aui(op_name, **params)`, `aui_call(op_name, params)`, `json`, `time`, and `re` pre-bound. Chain loops/filters/UI tests in ONE turn and set `result = ...` (or `print(...)`) to return only distilled output.
+  - `aui_call(method, params?)`: single direct operation call (e.g. method='ui.click_label').
+(Set env `AUI_MCP_MODE=full` to list all 43 tools individually.)
 
 HOW TO MUTATE THE UI (Live Python Mods):
 Call `mod_write(name="<id>", code="<python>")` to save `workspace/mods/<id>.py` and hot-reload it immediately.
@@ -71,8 +79,9 @@ EXTRA TOOLS:
 - `fs_list(path?)` / `fs_read(path)` / `git_status(path?)` / `git_diff(path?)` / `git_repos(path?)` / `git_push_all(path?)`: explore files, diffs, and monorepo submodules.
 - `chat_list()` / `chat_delete(id)` / `chat_send_to(chatId, text, role?)`: manage chats and message other chats.
 - `mod_install(name, url, scope?)`: install a third-party `.py` mod from an HTTPS URL (`local` or `global`).
-- `ui_inspect(filter?)`: list live Python mod widgets with exact screen rects & centers `(cx, cy)`. Prefer this over guessing pixel coordinates from screenshots!
-- `ui_move(x, y)` / `ui_click(x, y, button?)` / `ui_drag(x1, y1, x2, y2, button?, steps?)` / `ui_scroll(dy, x?, y?)` / `ui_type(text)` / `ui_key(key)`: interact live with A-UI using a visible agent cursor & click ripple so the user can watch you test the UI, then confirm visually with `ui_screenshot`.
+- `ui_inspect(filter?)`: list live Python mod AND core panel widgets (Chat, Mods) with exact screen rects & centers `(cx, cy)`. Prefer this over guessing pixel coordinates from screenshots!
+- `ui_click_label(label, panel?, button?, agent?, color?)`: find a live widget by label in one turn and click it with a visible named/colored agent cursor.
+- `ui_move(x, y, agent?, color?)` / `ui_click(x, y, button?, agent?, color?)` / `ui_drag(x1, y1, x2, y2, button?, steps?, agent?, color?)` / `ui_scroll(dy, x?, y?)` / `ui_type(text)` / `ui_key(key)`: interact live with A-UI (multi-agent cursors supported with unique `agent` names & `#RRGGBB` colors), then confirm visually with `ui_screenshot`.
 
 PYTHON MOD `aui.ui` WIDGETS:
 - Basic: `text`, `text_colored`, `value`, `button`, `checkbox`, `radio_button`, `slider`, `slider_int`, `drag_float`, `input(label, value, hint='')`, `input_multiline`, `input_int`, `input_float`, `combo`, `color_edit`, `selectable`, `progress`, `table`, `plot_line`, `plot_bar`, `image`, `code_view`, `diff_view`, `code_editor`.
@@ -126,6 +135,92 @@ def aui_call(method, params=None):
     return reply.get("result")
 
 
+def search_ops(query=""):
+    res = aui_call("registry.list")
+    ops = res.get("operations", []) if isinstance(res, dict) else []
+    q = (query or "").strip().lower()
+    if not q:
+        return [{"name": op["name"], "description": op.get("description", ""), "readOnly": bool(op.get("readOnly", False))} for op in ops]
+    tokens = q.split()
+    hits = []
+    for op in ops:
+        hay = (op.get("name", "") + " " + op.get("description", "")).lower()
+        if all(t in hay for t in tokens):
+            hits.append({
+                "name": op["name"],
+                "description": op.get("description", ""),
+                "inputSchema": op.get("inputSchema", {"type": "object", "properties": {}}),
+                "readOnly": bool(op.get("readOnly", False)),
+            })
+    return hits
+
+
+def exec_programmatic(code):
+    """Execute a Python snippet with `aui(method, **params)`, `json`, `time`, `re` pre-bound."""
+    import io
+    import re
+    import time
+    from contextlib import redirect_stdout
+
+    def call_helper(method, **params):
+        return aui_call(method, params)
+
+    ns = {
+        "aui": call_helper,
+        "aui_call": aui_call,
+        "json": json,
+        "time": time,
+        "re": re,
+        "result": None,
+    }
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        exec(compile(code, "<aui_exec>", "exec"), ns, ns)
+    out = buf.getvalue().strip()
+    if ns.get("result") is not None:
+        return {"result": ns["result"], "stdout": out} if out else ns["result"]
+    return out if out else {"ok": True}
+
+
+COMPACT_TOOLS = [
+    {
+        "name": "aui_search",
+        "description": "Search A-UI's 43+ operations on demand (Tool Search). Empty query returns compact name/description index; pass keywords (e.g. 'ui click', 'mod', 'service', 'git') to get full JSON schemas.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"query": {"type": "string", "description": "Optional space-separated keywords."}},
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": True},
+    },
+    {
+        "name": "aui_exec",
+        "description": "Programmatic Tool Calling (PTC): run a Python snippet with `aui(op_name, **params)`, `aui_call(op_name, params)`, `json`, `time`, and `re` pre-bound. Loop, filter, wait, and chain multi-step UI/mod/service workflows in ONE turn; set `result = ...` or `print(...)` to return only distilled output.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"code": {"type": "string", "description": "Python code to execute."}},
+            "required": ["code"],
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": False},
+    },
+    {
+        "name": "aui_call",
+        "description": "Call a single A-UI operation directly (e.g. method='ui.click_label' or 'mod.list', params={...}). Use `aui_search` first if unsure of params.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "method": {"type": "string"},
+                "params": {"type": "object"},
+            },
+            "required": ["method"],
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": False},
+    },
+]
+
+
 def list_tools():
     res = aui_call("registry.list")
     ops = res.get("operations", []) if isinstance(res, dict) else []
@@ -174,31 +269,42 @@ def main():
                 "result": {
                     "protocolVersion": ver,
                     "capabilities": {"tools": {"listChanged": True}},
-                    "serverInfo": {"name": "a-ui", "version": "0.1.0"},
+                    "serverInfo": {"name": "a-ui", "version": "0.1.11"},
                     "instructions": INSTRUCTIONS,
                 },
             })
         elif method == "tools/list":
-            try:
-                tools = list_tools()
-                tool_map = {t["name"]: t["_aui_name"] for t in tools}
-                public = [{k: v for k, v in t.items() if k != "_aui_name"} for t in tools]
-                send({"jsonrpc": "2.0", "id": msg_id, "result": {"tools": public}})
-            except Exception as exc:
-                send({"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32000, "message": str(exc)}})
-        elif method == "tools/call":
-            name = params.get("name", "")
-            args = params.get("arguments") or {}
-            aui_name = tool_map.get(name, name)
-            if not tool_map:
+            if MCP_MODE != "full":
+                send({"jsonrpc": "2.0", "id": msg_id, "result": {"tools": COMPACT_TOOLS}})
+            else:
                 try:
                     tools = list_tools()
                     tool_map = {t["name"]: t["_aui_name"] for t in tools}
-                    aui_name = tool_map.get(name, name)
-                except Exception:
-                    pass
+                    public = [{k: v for k, v in t.items() if k != "_aui_name"} for t in tools]
+                    send({"jsonrpc": "2.0", "id": msg_id, "result": {"tools": public}})
+                except Exception as exc:
+                    send({"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32000, "message": str(exc)}})
+        elif method == "tools/call":
+            name = params.get("name", "")
+            args = params.get("arguments") or {}
             try:
-                result = aui_call(aui_name, args)
+                if name == "aui_search":
+                    result = search_ops(args.get("query", ""))
+                elif name == "aui_exec":
+                    result = exec_programmatic(args.get("code", ""))
+                elif name == "aui_call":
+                    target = str(args.get("method", "")).strip()
+                    result = aui_call(target, args.get("params") or {})
+                else:
+                    aui_name = tool_map.get(name, name)
+                    if not tool_map:
+                        try:
+                            tools = list_tools()
+                            tool_map = {t["name"]: t["_aui_name"] for t in tools}
+                            aui_name = tool_map.get(name, name)
+                        except Exception:
+                            pass
+                    result = aui_call(aui_name, args)
                 send({
                     "jsonrpc": "2.0",
                     "id": msg_id,

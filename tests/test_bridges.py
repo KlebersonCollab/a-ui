@@ -87,7 +87,8 @@ class TestAuiMcp(unittest.TestCase):
 
         srv = MockUnixServer(handler)
         try:
-            with mock.patch.object(aui_mcp, "SOCKET_PATH", srv.sock_path):
+            with mock.patch.object(aui_mcp, "SOCKET_PATH", srv.sock_path), \
+                 mock.patch.object(aui_mcp, "MCP_MODE", "full"):
                 tools = aui_mcp.list_tools()
                 self.assertEqual([t["name"] for t in tools], ["mod_list", "ui_fail"])
                 self.assertTrue(tools[0]["annotations"]["readOnlyHint"])
@@ -137,7 +138,8 @@ class TestAuiMcp(unittest.TestCase):
             with mock.patch.object(aui_mcp, "SOCKET_PATH", srv.sock_path):
                 with self.assertRaises(RuntimeError):
                     aui_mcp.aui_call("registry.list")
-            with mock.patch.object(aui_mcp, "SOCKET_PATH", "/tmp/nonexistent-aui-test.sock"):
+            with mock.patch.object(aui_mcp, "SOCKET_PATH", "/tmp/nonexistent-aui-test.sock"), \
+                 mock.patch.object(aui_mcp, "MCP_MODE", "full"):
                 out_buf = io.StringIO()
                 lines = [
                     json.dumps({"id": 1, "method": "tools/list"}) + "\n",
@@ -149,6 +151,49 @@ class TestAuiMcp(unittest.TestCase):
                 replies = [json.loads(l) for l in out_buf.getvalue().splitlines()]
                 self.assertIn("error", replies[0])
                 self.assertTrue(replies[1]["result"]["isError"])
+        finally:
+            srv.close()
+
+    def test_compact_ptc_mode(self):
+        def handler(req):
+            if req["method"] == "registry.list":
+                return {
+                    "ok": True,
+                    "result": {
+                        "operations": [
+                            {"name": "mod.list", "description": "List mods", "inputSchema": {"type": "object"}, "readOnly": True},
+                            {"name": "ui.click_label", "description": "Click widget by label", "inputSchema": {"type": "object"}, "readOnly": False},
+                        ]
+                    },
+                }
+            if req["method"] == "mod.list":
+                return {"ok": True, "result": {"mods": ["a", "b"]}}
+            if req["method"] == "ui.click_label":
+                return {"ok": True, "result": {"clicked": req["params"].get("label")}}
+            return {"ok": False, "error": "unknown"}
+
+        srv = MockUnixServer(handler)
+        try:
+            with mock.patch.object(aui_mcp, "SOCKET_PATH", srv.sock_path), \
+                 mock.patch.object(aui_mcp, "MCP_MODE", "compact"):
+                lines = [
+                    json.dumps({"id": 1, "method": "tools/list"}) + "\n",
+                    json.dumps({"id": 2, "method": "tools/call", "params": {"name": "aui_search", "arguments": {"query": "click"}}}) + "\n",
+                    json.dumps({"id": 3, "method": "tools/call", "params": {"name": "aui_exec", "arguments": {"code": "mods = aui('mod.list')['mods']\nclk = aui('ui.click_label', label='Save')\nresult = {'count': len(mods), 'clicked': clk['clicked']}"}}}) + "\n",
+                    json.dumps({"id": 4, "method": "tools/call", "params": {"name": "aui_call", "arguments": {"method": "mod.list", "params": {}}}}) + "\n",
+                ]
+                out_buf = io.StringIO()
+                with mock.patch.object(sys, "stdin", io.StringIO("".join(lines))), \
+                     mock.patch.object(sys, "stdout", out_buf):
+                    aui_mcp.main()
+                by_id = {r["id"]: r for r in (json.loads(l) for l in out_buf.getvalue().splitlines())}
+                tool_names = [t["name"] for t in by_id[1]["result"]["tools"]]
+                self.assertEqual(tool_names, ["aui_search", "aui_exec", "aui_call"])
+                search_res = json.loads(by_id[2]["result"]["content"][0]["text"])
+                self.assertEqual([o["name"] for o in search_res], ["ui.click_label"])
+                exec_res = json.loads(by_id[3]["result"]["content"][0]["text"])
+                self.assertEqual(exec_res, {"count": 2, "clicked": "Save"})
+                self.assertFalse(by_id[4]["result"]["isError"])
         finally:
             srv.close()
 
