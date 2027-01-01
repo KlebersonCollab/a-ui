@@ -80,7 +80,7 @@ jobs:
           cmake --install thirdparty/sdl3-build --config Release
 
       - name: Build A-UI & aui-update
-        run: zig build -Doptimize=ReleaseFast
+        run: zig build -Doptimize=ReleaseFast -Dcpu=baseline
 
       - name: Copy SDL3.dll (Windows)
         if: runner.os == 'Windows'
