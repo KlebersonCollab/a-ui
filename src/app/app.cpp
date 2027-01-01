@@ -10,7 +10,9 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <stdexcept>
+#include <thread>
 
 #if !defined(_WIN32)
 #include <unistd.h>
@@ -321,6 +323,7 @@ void App::LoadState() {
         if (s.contains("githubRepo") && s["githubRepo"].is_string()) {
             m_githubRepo = s["githubRepo"].get<std::string>();
         }
+        m_autoCheckUpdates = s.value("autoCheckUpdates", true);
         m_dismissedRegisterForever = s.value("dismissedRegister", false);
         m_savedBypass = s.value("bypassPermissions", false);
     } catch (...) {
@@ -354,6 +357,7 @@ void App::SaveState() const {
         {"model", modelToSave},
         {"activeChatId", m_activeChatId},
         {"githubRepo", m_githubRepo},
+        {"autoCheckUpdates", m_autoCheckUpdates},
         {"dismissedRegister", m_dismissedRegisterForever},
         {"bypassPermissions", bypassToSave},
     };
@@ -545,8 +549,99 @@ void App::TriggerRestartToUpdate() {
     m_restartRequested = true;
 }
 
+namespace {
+std::mutex g_remoteCheckMutex;
+bool g_remoteCheckDone = false;
+bool g_remoteCheckSilent = false;
+std::string g_remoteCheckResult;
+} // namespace
+
+void App::CheckForRemoteUpdateAsync(bool silentIfUpToDate) {
+    if (m_githubRepo.empty()) return;
+    const std::string repo = m_githubRepo;
+#if defined(_WIN32)
+    const std::string assetName = "a-ui-windows-x64.zip";
+#elif defined(__APPLE__)
+    const std::string assetName = "a-ui-macos-arm64.tar.gz";
+#else
+    const std::string assetName = "a-ui-linux-x64.tar.gz";
+#endif
+    std::thread([repo, assetName, silentIfUpToDate]() {
+        const std::string cmd =
+            "python3 - <<'PY'\n"
+            "import urllib.request, urllib.error, json\n"
+            "hdr = {'User-Agent': 'a-ui'}\n"
+            "repo = " + Json(repo).dump() + "\n"
+            "want = " + Json(assetName).dump() + "\n"
+            "try:\n"
+            "    d = json.loads(urllib.request.urlopen(urllib.request.Request('https://api.github.com/repos/' + repo + '/releases/latest', headers=hdr), timeout=6).read())\n"
+            "    tag = d.get('tag_name', '')\n"
+            "    url = next((a.get('browser_download_url','') for a in d.get('assets',[]) if a.get('name') == want), '')\n"
+            "    print(json.dumps({'tag': tag, 'url': url}))\n"
+            "except urllib.error.HTTPError as e:\n"
+            "    print(json.dumps({'error': 'GitHub HTTP ' + str(e.code)}))\n"
+            "except Exception as ex:\n"
+            "    print(json.dumps({'error': str(ex)}))\n"
+            "PY\n";
+        FILE* pipe = popen(cmd.c_str(), "r");
+        std::string out;
+        if (pipe) {
+            char buf[1024];
+            while (fgets(buf, sizeof(buf), pipe)) out += buf;
+            pclose(pipe);
+        }
+        std::lock_guard<std::mutex> lock(g_remoteCheckMutex);
+        g_remoteCheckResult = std::move(out);
+        g_remoteCheckSilent = silentIfUpToDate;
+        g_remoteCheckDone = true;
+    }).detach();
+}
+
 void App::Tick() {
     CheckForBuildUpdate();
+    if (m_autoCheckUpdates && !m_githubRepo.empty()) {
+        const auto now = std::chrono::steady_clock::now();
+        if (!m_didStartupRemoteCheck && (now - m_appStartTime) >= std::chrono::seconds(5)) {
+            m_didStartupRemoteCheck = true;
+            m_lastRemoteCheck = now;
+            CheckForRemoteUpdateAsync(true);
+        } else if (m_didStartupRemoteCheck && (now - m_lastRemoteCheck) >= std::chrono::hours(6)) {
+            m_lastRemoteCheck = now;
+            CheckForRemoteUpdateAsync(true);
+        }
+    }
+    {
+        std::string raw;
+        bool silent = false;
+        bool hasResult = false;
+        {
+            std::lock_guard<std::mutex> lock(g_remoteCheckMutex);
+            if (g_remoteCheckDone) {
+                raw = std::move(g_remoteCheckResult);
+                silent = g_remoteCheckSilent;
+                g_remoteCheckDone = false;
+                hasResult = true;
+            }
+        }
+        if (hasResult) {
+            try {
+                const Json info = Json::parse(raw);
+                if (!info.contains("error")) {
+                    const std::string tag = info.value("tag", "");
+                    const std::string url = info.value("url", "");
+                    if (!tag.empty() && tag != std::string("v") + AUI_VERSION && !url.empty()) {
+                        m_remoteUpdateTag = tag;
+                        m_remoteUpdateUrl = url;
+                        m_messages.push_back({"system", "Update available: " + tag + " (current: v" AUI_VERSION "). Click 'Upgrade to " + tag + "' in the top bar."});
+                        m_scrollToBottom = true;
+                    } else if (!silent) {
+                        m_messages.push_back({"system", "Up to date (current: v" AUI_VERSION ", latest: " + tag + ")."});
+                        m_scrollToBottom = true;
+                    }
+                }
+            } catch (...) {}
+        }
+    }
     m_channel.Poll([this](const std::string& method, const Json& params) {
         return m_registry.Call(*this, method, params);
     });
@@ -1685,6 +1780,9 @@ void App::DrawSettingsPanel() {
         ImGui::TextColored(ImVec4(m_theme.accent[0], m_theme.accent[1], m_theme.accent[2], 1.0f), "Updates (GitHub Releases)");
         ImGui::Separator();
         if (ImGui::InputTextWithHint("GitHub repo", "owner/a-ui", &m_githubRepo)) {
+            SaveState();
+        }
+        if (ImGui::Checkbox("Auto-check for updates (startup & every 6h)", &m_autoCheckUpdates)) {
             SaveState();
         }
         ImGui::TextDisabled("Current version: v%s", AUI_VERSION);

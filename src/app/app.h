@@ -56,6 +56,7 @@ public:
 
 private:
     void CheckForBuildUpdate();
+    void CheckForRemoteUpdateAsync(bool silentIfUpToDate);
     void TriggerRestartToUpdate();
     std::filesystem::path FindPythonFile(const std::filesystem::path& rel) const;
     void LoadState();
@@ -129,6 +130,10 @@ private:
     bool m_restartRequested = false;
     std::filesystem::file_time_type m_startedExeTime{};
     std::chrono::steady_clock::time_point m_lastUpdateCheck{};
+    std::chrono::steady_clock::time_point m_lastRemoteCheck{};
+    std::chrono::steady_clock::time_point m_appStartTime = std::chrono::steady_clock::now();
+    bool m_autoCheckUpdates = true;
+    bool m_didStartupRemoteCheck = false;
     std::string m_selectedServiceLogs;
     bool m_runtimeStarted = false;
     bool m_streamingAssistant = false;
