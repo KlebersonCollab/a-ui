@@ -31,10 +31,19 @@ jobs:
       - name: Checkout A-UI
         uses: actions/checkout@v4
 
+      - name: Install Linux windowing dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev \
+            libxi-dev libxss-dev libwayland-dev wayland-protocols libxkbcommon-dev \
+            libgl1-mesa-dev libdecor-0-dev
+
       - name: Setup Zig
         uses: goto-bus-stop/setup-zig@v2
         with:
-          version: 0.15.2
+          version: 0.17.1
 
       - name: Fetch Dear ImGui (docking)
         shell: bash
@@ -56,6 +65,15 @@ jobs:
             -DCMAKE_INSTALL_PREFIX="$PWD/thirdparty/sdl3-install"
           cmake --build thirdparty/sdl3-build --config Release -j 4
           cmake --install thirdparty/sdl3-build --config Release
+
+      - name: Normalize Windows SDL3 static lib name
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $libDir = "thirdparty/sdl3-install/lib"
+          if ((Test-Path "$libDir/SDL3-static.lib") -and -not (Test-Path "$libDir/SDL3.lib")) {
+            Copy-Item "$libDir/SDL3-static.lib" "$libDir/SDL3.lib"
+          }
 
       - name: Build A-UI & aui-update
         run: zig build -Doptimize=ReleaseFast
