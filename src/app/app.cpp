@@ -1656,8 +1656,11 @@ void App::RegisterCoreOperations() {
         },
         OperationEffect::Reads,
         [](App& app, const Json& params) -> Json {
-            const std::filesystem::path dir = params.value("path", app.Options().workspace.string());
+            std::filesystem::path dir = params.value("path", app.Options().workspace.string());
             std::error_code ec;
+            if (!std::filesystem::is_directory(dir, ec) && (dir.empty() || dir == "workspace")) {
+                dir = app.Options().workspace;
+            }
             if (!std::filesystem::is_directory(dir, ec)) throw std::runtime_error("Directory not found: " + dir.string());
             Json entries = Json::array();
             for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {

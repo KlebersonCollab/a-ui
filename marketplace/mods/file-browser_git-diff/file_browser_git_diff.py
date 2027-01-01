@@ -10,7 +10,7 @@ MAX_TREE_DEPTH = 6
 
 # ── Configurações registradas na janela Settings (Ctrl+,) ──────────────────
 _DEFAULTS = {
-    "default_root": "workspace",
+    "default_root": ".",
     "default_mode": "explorer",
     "sidebar_width": 240.0,
     "max_open_tabs": 10,
@@ -22,7 +22,7 @@ _DEFAULTS = {
 }
 
 if hasattr(aui, "setting"):
-    _DEFAULTS["default_root"] = str(aui.setting("default_root", "Pasta inicial padrão", "workspace", kind="text"))
+    _DEFAULTS["default_root"] = str(aui.setting("default_root", "Pasta inicial padrão", ".", kind="text"))
     _DEFAULTS["default_mode"] = str(aui.setting("default_mode", "Modo inicial", "explorer", kind="choice", choices=["explorer", "diff"]))
     _DEFAULTS["sidebar_width"] = float(aui.setting("sidebar_width", "Largura da barra lateral (px)", 240.0, kind="number"))
     _DEFAULTS["max_open_tabs"] = int(aui.setting("max_open_tabs", "Máximo de abas abertas", 10, kind="number"))
@@ -158,7 +158,7 @@ HAS_IDE_SDK = all(
 def _init_state():
     st = aui.state
     st.setdefault("initialized", False)
-    st.setdefault("cwd", str(_cfg("default_root") or "workspace"))
+    st.setdefault("cwd", str(_cfg("default_root") or "."))
     st.setdefault("mode", str(_cfg("default_mode") or "explorer"))  # explorer | diff
     st.setdefault("tree_cache", {})
     st.setdefault("expanded_dirs", set())
@@ -172,7 +172,7 @@ def _init_state():
     st.setdefault("git_diff_files", [])
     st.setdefault("diff_selected", "Todos os arquivos")
     st.setdefault("diff_tabs", None)
-    st.setdefault("git_path", "workspace")
+    st.setdefault("git_path", ".")
     st.setdefault("last_error", "")
     st.setdefault("last_refresh_str", "--:--:--")
     st.setdefault("active_line", 1)
@@ -235,7 +235,7 @@ def _mark_refreshed():
 
 
 def _fetch_dir(path, set_as_cwd=False):
-    target = (path or "").strip() or "workspace"
+    target = (path or "").strip() or "."
     try:
         res = aui.call("fs.list", path=target)
         if not isinstance(res, dict) or res.get("error"):
@@ -306,7 +306,7 @@ def _save_file(path):
             fh.write(info.get("content", ""))
         st["dirty_files"].discard(path)
         st["save_msg"] = f"Salvo {os.path.basename(path)}"
-        _load_git(st.get("cwd", "workspace"))
+        _load_git(st.get("cwd", "."))
         _mark_refreshed()
     except Exception as exc:
         st["save_msg"] = f"Erro ao salvar: {exc}"
@@ -443,7 +443,7 @@ def _parse_git_diff(raw):
 
 
 def _load_git(path=None):
-    target = (path or aui.state.get("cwd") or "workspace").strip() or "workspace"
+    target = (path or aui.state.get("cwd") or ".").strip() or "."
     try:
         st_res = aui.call("git.status", path=target)
         if isinstance(st_res, dict) and not st_res.get("error"):
@@ -489,7 +489,7 @@ def _load_git(path=None):
 
 
 def _refresh_all():
-    cwd = aui.state.get("cwd", "workspace")
+    cwd = aui.state.get("cwd", ".")
     _fetch_dir(cwd, set_as_cwd=True)
     for d in list(aui.state.get("expanded_dirs") or []):
         _fetch_dir(d, set_as_cwd=False)
@@ -1121,8 +1121,8 @@ def _cmd_refresh():
 
 def _cmd_open_workspace():
     _ensure_init()
-    _fetch_dir("workspace", set_as_cwd=True)
-    _load_git("workspace")
+    _fetch_dir(".", set_as_cwd=True)
+    _load_git(".")
     aui.state["mode"] = "explorer"
 
 
