@@ -89,10 +89,44 @@ App::App(RuntimeOptions options) : m_options(std::move(options)) {
 App::~App() {
     SaveActiveChat();
     SaveState();
+    if (m_terminal) m_terminal->Stop();
     if (m_agent) m_agent->Stop();
     m_services.StopAll();
     m_mods.Stop();
     m_channel.Stop();
+}
+
+void App::StartTerminalShell() {
+    if (!m_terminal) m_terminal = std::make_unique<ChildProcess>();
+    m_terminal->Stop();
+    if (m_terminalShell.empty()) {
+#if defined(_WIN32)
+        m_terminalShell = "powershell.exe";
+#else
+        const char* envShell = std::getenv("SHELL");
+        m_terminalShell = (envShell && *envShell) ? envShell : "/bin/bash";
+#endif
+    }
+#if defined(_WIN32)
+    const std::vector<std::string> args = {"-NoLogo"};
+#else
+    const std::vector<std::string> args = {"-i"};
+#endif
+    if (m_terminal->Start(m_terminalShell, args, m_options.workspace)) {
+        m_terminalLines.push_back("[terminal] started " + m_terminalShell);
+    } else {
+        m_terminalLines.push_back("[terminal] failed to start " + m_terminalShell);
+    }
+    m_terminalScroll = true;
+}
+
+void App::SendTerminalCommand(const std::string& cmd) {
+    if (!m_terminal || !m_terminal->IsRunning()) {
+        StartTerminalShell();
+    }
+    m_terminalLines.push_back("$ " + cmd);
+    if (m_terminal) m_terminal->SendLine(cmd);
+    m_terminalScroll = true;
 }
 
 void App::LoadCustomProviders() {
@@ -258,6 +292,7 @@ void App::LoadState() {
             m_showRegistry = p.value("registry", m_showRegistry);
             m_showServices = p.value("services", m_showServices);
             m_showMods = p.value("mods", m_showMods);
+            m_showTerminal = p.value("terminal", m_showTerminal);
         }
         if (s.contains("modPanels") && s["modPanels"].is_object()) {
             m_mods.SetPanelStates(s["modPanels"]);
@@ -305,6 +340,7 @@ void App::SaveState() const {
             {"registry", m_showRegistry},
             {"services", m_showServices},
             {"mods", m_showMods},
+            {"terminal", m_showTerminal},
         }},
         {"modPanels", m_mods.GetPanelStates()},
         {"modSettings", m_mods.GetModSettings()},
@@ -519,6 +555,15 @@ void App::Tick() {
     if (m_httpAgent) {
         for (const TimelineEvent& ev : m_httpAgent->Poll()) {
             HandleAgentEvent(ev);
+        }
+    }
+    if (m_terminal) {
+        for (const std::string& line : m_terminal->ReadLines()) {
+            m_terminalLines.push_back(line);
+            if (m_terminalLines.size() > 500) {
+                m_terminalLines.erase(m_terminalLines.begin(), m_terminalLines.begin() + static_cast<std::ptrdiff_t>(m_terminalLines.size() - 500));
+            }
+            m_terminalScroll = true;
         }
     }
 }
@@ -1060,6 +1105,23 @@ void App::RegisterCoreOperations() {
             return {{"ok", true}};
         },
     });
+
+    m_registry.Register({
+        "terminal.run",
+        "Open the integrated Terminal panel and run a shell command in workspace/.",
+        {
+            {"type", "object"},
+            {"properties", {{"command", {{"type", "string"}}}}},
+            {"required", Json::array({"command"})},
+            {"additionalProperties", false},
+        },
+        OperationEffect::Changes,
+        [](App& app, const Json& params) -> Json {
+            app.m_showTerminal = true;
+            app.SendTerminalCommand(params.value("command", ""));
+            return {{"ok", true}};
+        },
+    });
 }
 
 void App::Draw(const char* gpuBackend) {
@@ -1071,20 +1133,84 @@ void App::Draw(const char* gpuBackend) {
     if (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Comma, false)) {
         m_showSettings = !m_showSettings;
     }
+    if (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_GraveAccent, false)) {
+        m_showTerminal = !m_showTerminal;
+        if (m_showTerminal && (!m_terminal || !m_terminal->IsRunning())) StartTerminalShell();
+        SaveState();
+    }
     DrawDockspace(gpuBackend);
     DrawChatPanel(gpuBackend);
     const bool prevReg = m_showRegistry;
     const bool prevSvc = m_showServices;
     const bool prevMod = m_showMods;
+    const bool prevTerm = m_showTerminal;
     if (m_showRegistry) DrawRegistryPanel();
     if (m_showServices) DrawServicesPanel();
     if (m_showMods) DrawModsPanel();
     if (m_showSettings) DrawSettingsPanel();
+    if (m_showTerminal) DrawTerminalPanel();
     m_mods.DrawPanels();
     if (m_showPalette) DrawCommandPalette();
-    if (prevReg != m_showRegistry || prevSvc != m_showServices || prevMod != m_showMods) {
+    if (prevReg != m_showRegistry || prevSvc != m_showServices || prevMod != m_showMods || prevTerm != m_showTerminal) {
         SaveState();
     }
+}
+
+void App::DrawTerminalPanel() {
+    ImGui::SetNextWindowSize(ImVec2(720.0f, 260.0f), ImGuiCond_FirstUseEver);
+    ImGui::Begin("Terminal", &m_showTerminal);
+    if (!m_terminal || !m_terminal->IsRunning()) {
+        if (ImGui::SmallButton("Start")) StartTerminalShell();
+    } else {
+        if (ImGui::SmallButton("Restart")) StartTerminalShell();
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Clear")) m_terminalLines.clear();
+    ImGui::SameLine();
+    ImGui::TextDisabled("Shell:");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(160.0f);
+    const char* shells[] = {
+#if defined(_WIN32)
+        "powershell.exe", "pwsh.exe", "cmd.exe"
+#else
+        "/bin/bash", "/bin/zsh", "/bin/sh", "pwsh"
+#endif
+    };
+    if (ImGui::BeginCombo("##term_shell", m_terminalShell.c_str())) {
+        for (const char* sh : shells) {
+            if (ImGui::Selectable(sh, m_terminalShell == sh)) {
+                m_terminalShell = sh;
+                StartTerminalShell();
+            }
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::Separator();
+
+    const UiFonts& fonts = GetFonts();
+    const float footerH = ImGui::GetFrameHeightWithSpacing() + 8.0f;
+    ImGui::BeginChild("TerminalOutput", ImVec2(0.0f, -footerH), false);
+    if (fonts.mono) ImGui::PushFont(fonts.mono);
+    for (const std::string& line : m_terminalLines) {
+        ImGui::TextUnformatted(line.c_str());
+    }
+    if (fonts.mono) ImGui::PopFont();
+    if (m_terminalScroll) {
+        ImGui::SetScrollHereY(1.0f);
+        m_terminalScroll = false;
+    }
+    ImGui::EndChild();
+
+    ImGui::SetNextItemWidth(-70.0f);
+    const bool submitted = ImGui::InputTextWithHint("##term_in", "Type shell command and press Enter...", &m_terminalInput, ImGuiInputTextFlags_EnterReturnsTrue);
+    ImGui::SameLine();
+    if ((ImGui::Button("Run", ImVec2(62.0f, 0.0f)) || submitted) && !m_terminalInput.empty()) {
+        SendTerminalCommand(m_terminalInput);
+        m_terminalInput.clear();
+        ImGui::SetKeyboardFocusHere(-1);
+    }
+    ImGui::End();
 }
 
 void App::DrawSettingsPanel() {
@@ -1232,6 +1358,10 @@ void App::DrawDockspace(const char*) {
             if (ImGui::MenuItem("Operation Registry", nullptr, &m_showRegistry)) SaveState();
             if (ImGui::MenuItem("Services", nullptr, &m_showServices)) SaveState();
             if (ImGui::MenuItem("Mods (Python)", nullptr, &m_showMods)) SaveState();
+            if (ImGui::MenuItem("Terminal (Ctrl+`)", nullptr, &m_showTerminal)) {
+                if (m_showTerminal && (!m_terminal || !m_terminal->IsRunning())) StartTerminalShell();
+                SaveState();
+            }
             ImGui::MenuItem("Settings (Ctrl+,)", nullptr, &m_showSettings);
             const auto modPanels = m_mods.PanelToggles();
             if (!modPanels.empty()) {

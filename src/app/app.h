@@ -69,6 +69,9 @@ private:
     std::string ChatTitleOf(const std::string& chatId) const;
     void DrawCommandPalette();
     void DrawSettingsPanel();
+    void DrawTerminalPanel();
+    void StartTerminalShell();
+    void SendTerminalCommand(const std::string& cmd);
     void ConnectActiveProvider();
     void HandleAgentEvent(const TimelineEvent& ev);
     void DrawDockspace(const char* gpuBackend);
@@ -98,9 +101,15 @@ private:
     std::string m_savedModel;
     std::string m_githubRepo;
     std::string m_paletteFilter;
+    std::unique_ptr<ChildProcess> m_terminal;
+    std::vector<std::string> m_terminalLines;
+    std::string m_terminalInput;
+    std::string m_terminalShell;
+    bool m_terminalScroll = false;
     bool m_savedBypass = false;
     bool m_showPalette = false;
     bool m_showSettings = false;
+    bool m_showTerminal = false;
     bool m_updateAvailable = false;
     bool m_restartRequested = false;
     std::filesystem::file_time_type m_startedExeTime{};
