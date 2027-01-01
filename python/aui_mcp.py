@@ -58,6 +58,23 @@ EXTRA TOOLS:
 - `workspace_snapshot(message?)` / `workspace_rollback()`: safe git backup/restore of workspace/ before big edits.
 - `providers_detect()`: discover installed agent CLIs (agy, claude, kimi, opencode, gemini, codex).
 - `event_emit(event, payload)`: emit an event to wake subscribed Python mods.
+- `terminal_run(command)` / `terminal_read(limit?)`: run commands and read output from the integrated Terminal.
+- `settings_get()` / `settings_set(...)`: read/update accent, githubRepo, bypassPermissions, and modSettings.
+- `panel_toggle(name, open)`: open or close any core or mod panel.
+- `fs_list(path?)` / `fs_read(path)` / `git_status(path?)` / `git_diff(path?)`: explore files and diffs.
+- `chat_list()` / `chat_delete(id)` / `chat_send_to(chatId, text, role?)`: manage chats and message other chats.
+- `mod_install(name, url, scope?)`: install a third-party `.py` mod from an HTTPS URL (`local` or `global`).
+
+MARKETPLACE-COMPATIBLE MOD FORMAT:
+When creating a shareable/marketplace mod, include module docstring metadata at the top:
+  '''
+  name: My Mod
+  id: my_mod
+  version: 0.1.0
+  description: Short description
+  author: Author Name
+  '''
+Use `aui.setting(...)` for user-configurable values so they appear in Settings automatically.
 
 RULES:
 - NEVER block inside draw_fn() (no subprocess.run, no network I/O, no time.sleep). The watchdog interrupts calls >1.5s.
