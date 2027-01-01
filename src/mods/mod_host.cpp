@@ -526,6 +526,15 @@ PyObject* NativeUiIsItemHovered(PyObject*, PyObject*) {
     return p_PyBool_FromLong(ImGui::IsItemHovered() ? 1 : 0);
 }
 
+PyObject* NativeUiTooltip(PyObject*, PyObject* args) {
+    if (!g_inPanel || p_PyTuple_Size(args) < 1) return IncNone();
+    const std::string text = PyToStr(p_PyTuple_GetItem(args, 0));
+    if (!text.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+        ImGui::SetTooltip("%s", text.c_str());
+    }
+    return IncNone();
+}
+
 int ParseStyleColorTarget(const std::string& name) {
     if (name == "text") return ImGuiCol_Text;
     if (name == "text_disabled") return ImGuiCol_TextDisabled;
@@ -639,6 +648,7 @@ PyMethodDef g_nativeMethods[] = {
     {"ui_avail_size", NativeUiAvailSize, kPyMethVarArgs, nullptr},
     {"ui_dummy", NativeUiDummy, kPyMethVarArgs, nullptr},
     {"ui_is_item_hovered", NativeUiIsItemHovered, kPyMethVarArgs, nullptr},
+    {"ui_tooltip", NativeUiTooltip, kPyMethVarArgs, nullptr},
     {"ui_push_color", NativeUiPushColor, kPyMethVarArgs, nullptr},
     {"ui_pop_color", NativeUiPopColor, kPyMethVarArgs, nullptr},
     {"ui_code_view", NativeUiCodeView, kPyMethVarArgs, nullptr},
@@ -758,6 +768,11 @@ bool LoadModFile(const std::filesystem::path& path, std::string& error) {
         fresh.state = "failed";
         g_mods.push_back(std::move(fresh));
         existing = &g_mods.back();
+    }
+    if (existing->stateDict) {
+        PyObject* pyModName = p_PyUnicode_FromString(modName.c_str());
+        p_PyDict_SetItemString(existing->stateDict, "__mod_name__", pyModName);
+        p_Py_DecRef(pyModName);
     }
 
     const std::string source = ReadFileText(path);

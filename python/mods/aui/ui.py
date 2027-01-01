@@ -31,8 +31,8 @@ def combo(label, chosen, options):
     return _aui.ui_combo(str(label), str(chosen), "\n".join(str(o) for o in options))
 
 
-def same_line():
-    _aui.ui_same_line()
+def same_line(offset_x=0.0, spacing=-1.0):
+    _aui.ui_same_line(float(offset_x), float(spacing))
 
 
 def separator():
@@ -82,11 +82,63 @@ def viewport_3d(name, width=0, height=280, cubes=None, lines=None, points=None, 
     _aui.ui_viewport_3d(str(name), float(width), float(height), json.dumps(scene))
 
 
-class child:
-    """Scrollable child region inside a panel: `with ui.child('list', 0, 160): ...`"""
+def text_colored(value, color="#e5e7eb"):
+    _aui.ui_text_colored(str(value), str(color))
 
-    def __init__(self, name, width=0, height=0):
-        self._args = (str(name), float(width), float(height))
+
+def selectable(label, selected=False, width=0, height=0):
+    return bool(_aui.ui_selectable(str(label), 1 if selected else 0, float(width), float(height)))
+
+
+def cursor_screen_pos():
+    return _aui.ui_cursor_screen_pos()
+
+
+def avail_size():
+    return _aui.ui_avail_size()
+
+
+def dummy(width, height):
+    _aui.ui_dummy(float(width), float(height))
+
+
+def is_item_hovered():
+    return bool(_aui.ui_is_item_hovered())
+
+
+def tooltip(text_value):
+    """Show a native tooltip when the previous widget is hovered."""
+    _aui.ui_tooltip(str(text_value))
+
+
+def push_color(target, color):
+    return bool(_aui.ui_push_color(str(target), str(color)))
+
+
+def pop_color(count=1):
+    _aui.ui_pop_color(int(count))
+
+
+def code_view(name, code, lang="", width=0, height=0, active_line=0):
+    """GPU-rendered syntax-highlighted code viewer with line-number gutter."""
+    _aui.ui_code_view(str(name), str(code), str(lang), float(width), float(height), int(active_line))
+
+
+def diff_view(name, diff_text, width=0, height=0):
+    """GPU-rendered unified diff viewer with green/red row tints and dual line numbers."""
+    _aui.ui_diff_view(str(name), str(diff_text), float(width), float(height))
+
+
+def code_editor(name, text_value, width=0, height=0):
+    """Editable monospace multiline code editor. Returns (new_text, changed)."""
+    return _aui.ui_code_editor(str(name), str(text_value), float(width), float(height))
+
+
+class child:
+    """Scrollable child region inside a panel: `with ui.child('list', 0, 160, border=True): ...`"""
+
+    def __init__(self, name, width=0, height=0, border=True):
+        self._args = (str(name), float(width), float(height), 1 if border else 0)
 
     def __enter__(self):
         _aui.ui_begin_child(*self._args)

@@ -66,6 +66,7 @@ pub fn build(b: *std.Build) void {
             "ui/theme.cpp",
             "ui/markdown.cpp",
             "ui/viewport3d.cpp",
+            "ui/code_view.cpp",
             "app/app.cpp",
         },
         .flags = &cpp_flags,
