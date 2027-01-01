@@ -2,6 +2,9 @@
 
 All notable changes to A-UI are documented here.
 
+## [v0.2.3] - 2027-01-01
+- fix(utf8): add `TruncateUtf8()` for all text truncations and use `json::error_handler_t::replace` in `SaveActiveChat()` to prevent crashes on multi-byte characters (`invalid UTF-8 byte ... 0x2E`)
+
 ## [v0.2.2] - 2027-01-01
 - fix(mcp): auto-resolve underscore operation aliases (e.g. `mod_list` -> `mod.list`) in `aui_mcp.py`
 - docs(mcp): add `FAST UI TESTING RULE` to `python/aui_mcp.py` and `src/agent/acp_link.cpp` to batch UI tests in a single `aui_exec` call
