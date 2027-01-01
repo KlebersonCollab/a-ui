@@ -277,6 +277,9 @@ void App::LoadState() {
         if (s.contains("activeChatId") && s["activeChatId"].is_string()) {
             m_activeChatId = s["activeChatId"].get<std::string>();
         }
+        if (s.contains("githubRepo") && s["githubRepo"].is_string()) {
+            m_githubRepo = s["githubRepo"].get<std::string>();
+        }
         m_savedBypass = s.value("bypassPermissions", false);
     } catch (...) {
         // Ignore malformed state file and fall back to defaults.
@@ -306,6 +309,7 @@ void App::SaveState() const {
         {"mode", modeToSave},
         {"model", modelToSave},
         {"activeChatId", m_activeChatId},
+        {"githubRepo", m_githubRepo},
         {"bypassPermissions", bypassToSave},
     };
     std::ofstream out(m_options.workspace / "state.json", std::ios::trunc);
@@ -1042,6 +1046,16 @@ void App::RegisterCoreOperations() {
             return {{"path", dir}, {"diff", std::move(out)}};
         },
     });
+    m_registry.Register({
+        "settings.open",
+        "Open the A-UI Settings panel.",
+        {{"type", "object"}, {"properties", Json::object()}, {"additionalProperties", false}},
+        OperationEffect::UsesWindow,
+        [](App& app, const Json&) -> Json {
+            app.m_showSettings = true;
+            return {{"ok", true}};
+        },
+    });
 }
 
 void App::Draw(const char* gpuBackend) {
@@ -1049,6 +1063,9 @@ void App::Draw(const char* gpuBackend) {
     if (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_K, false)) {
         m_showPalette = !m_showPalette;
         m_paletteFilter.clear();
+    }
+    if (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Comma, false)) {
+        m_showSettings = !m_showSettings;
     }
     DrawDockspace(gpuBackend);
     DrawChatPanel(gpuBackend);
@@ -1058,11 +1075,58 @@ void App::Draw(const char* gpuBackend) {
     if (m_showRegistry) DrawRegistryPanel();
     if (m_showServices) DrawServicesPanel();
     if (m_showMods) DrawModsPanel();
+    if (m_showSettings) DrawSettingsPanel();
     m_mods.DrawPanels();
     if (m_showPalette) DrawCommandPalette();
     if (prevReg != m_showRegistry || prevSvc != m_showServices || prevMod != m_showMods) {
         SaveState();
     }
+}
+
+void App::DrawSettingsPanel() {
+    ImGui::SetNextWindowSize(ImVec2(460.0f, 420.0f), ImGuiCond_FirstUseEver);
+    ImGui::Begin("Settings", &m_showSettings);
+
+    ImGui::TextColored(ImVec4(m_theme.accent[0], m_theme.accent[1], m_theme.accent[2], 1.0f), "Appearance");
+    ImGui::Separator();
+    if (ImGui::ColorEdit3("Accent color", m_theme.accent)) {
+        ApplyTheme(m_theme);
+        SaveState();
+    }
+
+    ImGui::Spacing();
+    ImGui::TextColored(ImVec4(m_theme.accent[0], m_theme.accent[1], m_theme.accent[2], 1.0f), "Agent");
+    ImGui::Separator();
+    ImGui::TextDisabled("Provider: %s", m_activeProvider.c_str());
+    if (m_agent) {
+        ImGui::TextDisabled("Model: %s", m_agent->CurrentModel().empty() ? "(default)" : m_agent->CurrentModel().c_str());
+        bool bypass = m_agent->BypassPermissions();
+        if (ImGui::Checkbox("Bypass permissions (auto-allow tools)", &bypass)) {
+            m_savedBypass = bypass;
+            m_agent->SetBypassPermissions(bypass);
+            SaveState();
+        }
+    }
+
+    ImGui::Spacing();
+    ImGui::TextColored(ImVec4(m_theme.accent[0], m_theme.accent[1], m_theme.accent[2], 1.0f), "Updates (GitHub Releases)");
+    ImGui::Separator();
+    if (ImGui::InputTextWithHint("GitHub repo", "owner/a-ui", &m_githubRepo)) {
+        SaveState();
+    }
+    ImGui::TextDisabled("Current version: v0.1.0");
+
+    ImGui::Spacing();
+    ImGui::TextColored(ImVec4(m_theme.accent[0], m_theme.accent[1], m_theme.accent[2], 1.0f), "Paths & Runtime");
+    ImGui::Separator();
+    ImGui::TextDisabled("Workspace: %s", m_options.workspace.string().c_str());
+    ImGui::TextDisabled("Local mods: %s", (m_options.workspace / "mods").string().c_str());
+    ImGui::TextDisabled("Services: %s", (m_options.workspace / "services").string().c_str());
+    ImGui::TextDisabled("MCP socket: %s", m_channel.SocketPath().empty() ? "(off)" : m_channel.SocketPath().c_str());
+    ImGui::TextDisabled("Python 3.14 mods host: %s", m_mods.IsReady() ? "active" : "inactive");
+    ImGui::TextDisabled("Exposed operations: %zu", m_registry.All().size());
+
+    ImGui::End();
 }
 
 void App::DrawCommandPalette() {
@@ -1135,6 +1199,7 @@ void App::DrawDockspace(const char*) {
             if (ImGui::MenuItem("Operation Registry", nullptr, &m_showRegistry)) SaveState();
             if (ImGui::MenuItem("Services", nullptr, &m_showServices)) SaveState();
             if (ImGui::MenuItem("Mods (Python)", nullptr, &m_showMods)) SaveState();
+            ImGui::MenuItem("Settings (Ctrl+,)", nullptr, &m_showSettings);
             const auto modPanels = m_mods.PanelToggles();
             if (!modPanels.empty()) {
                 ImGui::Separator();

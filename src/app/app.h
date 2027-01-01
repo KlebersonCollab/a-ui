@@ -68,6 +68,7 @@ private:
     Json ListChats() const;
     std::string ChatTitleOf(const std::string& chatId) const;
     void DrawCommandPalette();
+    void DrawSettingsPanel();
     void ConnectActiveProvider();
     void HandleAgentEvent(const TimelineEvent& ev);
     void DrawDockspace(const char* gpuBackend);
@@ -95,9 +96,11 @@ private:
     std::string m_activeProvider = "antigravity";
     std::string m_savedMode;
     std::string m_savedModel;
+    std::string m_githubRepo;
     std::string m_paletteFilter;
     bool m_savedBypass = false;
     bool m_showPalette = false;
+    bool m_showSettings = false;
     bool m_updateAvailable = false;
     bool m_restartRequested = false;
     std::filesystem::file_time_type m_startedExeTime{};
