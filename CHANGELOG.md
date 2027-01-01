@@ -2,6 +2,10 @@
 
 All notable changes to A-UI are documented here.
 
+## [v0.2.4] - 2027-01-01
+- feat(chat): redesign chat timeline with rounded message cards, left accent stripes, collapsible `Tool`/`Thinking` pills, rounded composer, and animated 3-dot loading indicator with elapsed timer
+- feat(marketplace): redesign Marketplace cards with real generated PNG icons (`marketplace/icons/`), proper indentation, rounded category/`service` pills, case-insensitive tag search, and bundle `marketplace/` in `build.zig`
+
 ## [v0.2.3] - 2027-01-01
 - fix(utf8): add `TruncateUtf8()` for all text truncations and use `json::error_handler_t::replace` in `SaveActiveChat()` to prevent crashes on multi-byte characters (`invalid UTF-8 byte ... 0x2E`)
 

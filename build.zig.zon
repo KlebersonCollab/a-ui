@@ -1,6 +1,6 @@
 .{
     .name = .aui,
-    .version = "0.2.3",
+    .version = "0.2.4",
     .fingerprint = 0xd0722c4ae3e0fcb9,
     .minimum_zig_version = "0.15.0",
     .dependencies = .{},
