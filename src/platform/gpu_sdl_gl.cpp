@@ -111,7 +111,9 @@ public:
 
         ImGuiStyle& style = ImGui::GetStyle();
         style.ScaleAllSizes(m_scale);
-        LoadUiFonts(m_scale);
+        std::filesystem::path baseDir;
+        if (const char* base = SDL_GetBasePath()) baseDir = base;
+        LoadUiFonts(m_scale, baseDir);
 
         ImGui_ImplSDL3_InitForOpenGL(m_window, m_glContext);
         ImGui_ImplOpenGL3_Init(glslVersion);

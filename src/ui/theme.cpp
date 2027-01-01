@@ -2,6 +2,7 @@
 #include "imgui.h"
 #include <cstdio>
 #include <filesystem>
+#include <vector>
 
 namespace aui {
 namespace {
@@ -20,7 +21,7 @@ const char* FirstExisting(std::initializer_list<const char*> paths) {
 
 const UiFonts& GetFonts() { return g_fonts; }
 
-void LoadUiFonts(float scale) {
+void LoadUiFonts(float scale, const std::filesystem::path& appDir) {
     ImFontAtlas* atlas = ImGui::GetIO().Fonts;
     const float uiSize = 15.0f * (scale > 0.0f ? scale : 1.0f);
     const float monoSize = 13.5f * (scale > 0.0f ? scale : 1.0f);
@@ -68,10 +69,22 @@ void LoadUiFonts(float scale) {
         atlas->AddFontFromFileTTF(symbolPath, uiSize, &symCfg, kSymbolRanges);
     }
 
-    const char* iconPath = FirstExisting({
-        "assets/icons/lucide.ttf",
-        "../assets/icons/lucide.ttf",
-    });
+    std::string iconPathStr;
+    {
+        std::error_code iec;
+        const std::vector<std::filesystem::path> iconCandidates = {
+            appDir.empty() ? std::filesystem::path{} : (appDir / "assets/icons/lucide.ttf"),
+            "assets/icons/lucide.ttf",
+            "../assets/icons/lucide.ttf",
+        };
+        for (const auto& p : iconCandidates) {
+            if (!p.empty() && std::filesystem::is_regular_file(p, iec)) {
+                iconPathStr = p.string();
+                break;
+            }
+        }
+    }
+    const char* iconPath = iconPathStr.empty() ? nullptr : iconPathStr.c_str();
     if (iconPath && g_fonts.regular) {
         ImFontConfig icons;
         icons.MergeMode = true;

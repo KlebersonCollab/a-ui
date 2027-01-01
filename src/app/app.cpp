@@ -1706,14 +1706,15 @@ void App::DrawMarketplacePanel() {
     auto loadCatalog = [&]() {
         m_marketLoaded = true;
         m_marketItems = Json::array();
+        std::error_code lec;
         const std::filesystem::path localFile = m_options.appDir / "marketplace" / "registry.json";
-        if (std::filesystem::is_regular_file(localFile)) {
+        if (std::filesystem::is_regular_file(localFile, lec)) {
             std::ifstream in(localFile);
             if (in) {
                 try { m_marketItems = Json::parse(in); } catch (...) {}
             }
         }
-        if (m_marketItems.empty() && std::filesystem::is_regular_file("marketplace/registry.json")) {
+        if (m_marketItems.empty() && std::filesystem::is_regular_file("marketplace/registry.json", lec)) {
             std::ifstream in("marketplace/registry.json");
             if (in) {
                 try { m_marketItems = Json::parse(in); } catch (...) {}

@@ -1,4 +1,5 @@
 #pragma once
+#include <filesystem>
 #include <string>
 
 struct ImFont;
@@ -20,7 +21,7 @@ struct UiFonts {
 };
 
 const UiFonts& GetFonts();
-void LoadUiFonts(float scale);
+void LoadUiFonts(float scale, const std::filesystem::path& appDir = {});
 void ApplyTheme(const ThemeColors& theme);
 bool ParseHexColor(const std::string& hex, float out[4]);
 
