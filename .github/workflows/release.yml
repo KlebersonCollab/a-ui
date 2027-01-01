@@ -51,7 +51,15 @@ jobs:
           rm -rf thirdparty/imgui
           git clone --depth 1 --branch docking https://github.com/ocornut/imgui.git thirdparty/imgui
 
+      - name: Cache SDL3 build
+        id: cache-sdl3
+        uses: actions/cache@v4
+        with:
+          path: thirdparty/sdl3-install
+          key: sdl3-${{ runner.os }}-release-3.2.x-v1
+
       - name: Fetch and build SDL3
+        if: steps.cache-sdl3.outputs.cache-hit != 'true'
         shell: bash
         run: |
           rm -rf thirdparty/SDL thirdparty/sdl3-build thirdparty/sdl3-install
