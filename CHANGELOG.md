@@ -2,6 +2,11 @@
 
 All notable changes to A-UI are documented here.
 
+## [v0.2.11] - 2027-01-01
+- fix(standalone): prevent accidental closing/bricking of mod panels in standalone mode (`frameless` forces `panel.open = true` and hides close `×`)
+- feat(pack): add `includeGlobals` flag in `app.json` (defaults to `false` when `showWorkbench: false`) so standalone apps don't load personal global mods/services
+- feat(pack): add per-mod selection checkboxes in `Build Standalone App...` modal and `mods` array parameter in `workspace.build`
+
 ## [v0.2.10] - 2027-01-01
 - feat(ui): add VS Code-style shell with vector Activity Bar, collapsible persistent Sidebar (`Ctrl+B`, Chats/Mods/Services/Registry with right-click delete), and Status Bar
 - feat(ui): add unified borderless window (`SDL_WINDOW_BORDERLESS` + `SDL_SetWindowHitTest` drag/resize + custom minimize/maximize/close buttons)
