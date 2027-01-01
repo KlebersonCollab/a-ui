@@ -2,6 +2,11 @@
 
 All notable changes to A-UI are documented here.
 
+## [v0.2.7] - 2027-01-01
+- feat(marketplace): add `Workspace -> Export to Marketplace...` UI modal and `workspace.export_marketplace` operation (generates `<id>.zip` + `registry-entry.json`)
+- feat(marketplace): support multi-file `bundleUrl` `.zip` installs in the Marketplace panel (reloads mods and services automatically)
+- feat(marketplace): publish `Lista de Animes PT-BR` (`animelist`) bundle and icon to the official Marketplace catalog
+
 ## [v0.2.6] - 2027-01-01
 - feat(pack): add standalone runtime manifest support (`app.json` beside the executable for name, icon, workspace, window size, accent, githubRepo, showChat, showWorkbench, showMenuBar, enableAgent, offerRegister)
 - feat(pack): add `Workspace -> Build Standalone App...` UI modal and `workspace.build` OperationRegistry op with target OS selector (`current`, `linux-x64`, `windows-x64`, `macos-arm64`), cached GitHub Release runtime templates, smart filtering, and `.zip`/`.tar.gz` archiving
