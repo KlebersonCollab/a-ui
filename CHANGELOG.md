@@ -2,6 +2,9 @@
 
 All notable changes to A-UI are documented here.
 
+## [v0.2.8] - 2027-01-01
+- fix(marketplace): asynchronously download and cache remote `iconUrl` PNGs into `~/.cache/a-ui/marketplace-icons/` (Windows: `%LOCALAPPDATA%\A-UI\marketplace-icons\`) so newly published Marketplace icons render without rebuilding
+
 ## [v0.2.7] - 2027-01-01
 - feat(marketplace): add `Workspace -> Export to Marketplace...` UI modal and `workspace.export_marketplace` operation (generates `<id>.zip` + `registry-entry.json`)
 - feat(marketplace): support multi-file `bundleUrl` `.zip` installs in the Marketplace panel (reloads mods and services automatically)
