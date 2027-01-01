@@ -2,6 +2,11 @@
 
 All notable changes to A-UI are documented here.
 
+## [v0.2.5] - 2027-01-01
+- feat(update): implement full Windows self-update support (detached `CreateProcessA` updater launch, hidden download/extract via bundled Python or PowerShell, and `CheckForRemoteUpdateAsync` on Windows)
+- fix(update): harden `aui-update` with `MoveFileExW` retry, restart-only path detection, and syncing of `marketplace/` and `SDL3.dll` (Windows)
+- fix(win32): `#undef StartService` after `<windows.h>` to avoid MinGW macro collision with `ServiceSupervisor::StartService`
+
 ## [v0.2.4] - 2027-01-01
 - feat(chat): redesign chat timeline with rounded message cards, left accent stripes, collapsible `Tool`/`Thinking` pills, rounded composer, and animated 3-dot loading indicator with elapsed timer
 - feat(marketplace): redesign Marketplace cards with real generated PNG icons (`marketplace/icons/`), proper indentation, rounded category/`service` pills, case-insensitive tag search, and bundle `marketplace/` in `build.zig`
