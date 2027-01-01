@@ -176,6 +176,7 @@ private:
     bool m_runtimeStarted = false;
     bool m_streamingAssistant = false;
     bool m_streamingThought = false;
+    std::chrono::steady_clock::time_point m_turnStartTime{};
     bool m_scrollToBottom = false;
     bool m_firstLayout = true;
     bool m_showRegistry = true;

@@ -4,6 +4,7 @@
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "misc/cpp/imgui_stdlib.h"
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -2185,20 +2186,30 @@ void App::DrawMarketplacePanel() {
         if (m_marketItems.empty()) fetchRemote();
     }
 
-    ImGui::SetNextWindowSize(ImVec2(580.0f, 460.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(640.0f, 520.0f), ImGuiCond_FirstUseEver);
     ImGui::Begin("Marketplace", &m_showMarketplace);
 
-    ImGui::SetNextItemWidth(-84.0f);
-    ImGui::InputTextWithHint("##mkt_filter", "Search mods...", &m_marketFilter);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(9.0f, 6.0f));
+    ImGui::SetNextItemWidth(-90.0f);
+    ImGui::InputTextWithHint("##mkt_filter", "Search mods by name, author, category or tag...", &m_marketFilter);
     ImGui::SameLine();
-    if (ImGui::Button("Refresh", ImVec2(76.0f, 0.0f))) fetchRemote();
-    ImGui::TextDisabled("Install to:");
+    if (ImGui::Button("Refresh", ImVec2(82.0f, 0.0f))) fetchRemote();
+    RecordCoreWidget("Marketplace", "button", "Refresh");
+    ImGui::PopStyleVar(2);
+
+    ImGui::Spacing();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextDisabled("Install scope:");
     ImGui::SameLine();
     ImGui::RadioButton("Local (workspace)", &m_marketScope, 0);
     ImGui::SameLine();
     ImGui::RadioButton("Global (all projects)", &m_marketScope, 1);
 
+    ImGui::Spacing();
     ImGui::Separator();
+    ImGui::Spacing();
+
     const Json installed = m_mods.DescribeMods();
     auto isInstalled = [&](const std::string& id) {
         for (const Json& m : installed) {
@@ -2242,7 +2253,15 @@ void App::DrawMarketplacePanel() {
         }
     };
 
-    ImGui::BeginChild("MarketplaceList", ImVec2(0.0f, -110.0f), true);
+    auto toLower = [](std::string s) {
+        std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        return s;
+    };
+    const std::string lowFilter = toLower(m_marketFilter);
+    const UiFonts& fonts = GetFonts();
+
+    ImGui::BeginChild("MarketplaceList", ImVec2(0.0f, -92.0f), false);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
     if (m_marketItems.empty()) {
         ImGui::TextDisabled("No catalog items loaded yet. Click Refresh or install by URL below.");
     }
@@ -2251,59 +2270,167 @@ void App::DrawMarketplacePanel() {
         const std::string name = item.value("name", id);
         const std::string desc = item.value("description", "");
         const std::string ver = item.value("version", "0.1.0");
-        const std::string url = item.value("url", "");
-        if (!m_marketFilter.empty() &&
-            name.find(m_marketFilter) == std::string::npos &&
-            desc.find(m_marketFilter) == std::string::npos) {
-            continue;
-        }
-        ImGui::PushID(id.c_str());
-        ImGui::TextColored(ImVec4(m_theme.accent[0], m_theme.accent[1], m_theme.accent[2], 1.0f), "%s", name.c_str());
-        ImGui::SameLine();
-        ImGui::TextDisabled("v%s", ver.c_str());
-        ImGui::TextWrapped("%s", desc.c_str());
-        if (isInstalled(id)) {
-            if (ImGui::SmallButton("Update")) {
-                try {
-                    installBundle(item);
-                } catch (const std::exception& e) {
-                    m_messages.push_back({"error", e.what()});
+        const std::string author = item.value("author", "community");
+        const std::string category = item.value("category", "Mod");
+        const std::string iconText = item.value("icon", name.size() >= 2 ? name.substr(0, 2) : name);
+        const std::string accentHex = item.value("accent", "#3b82f6");
+        const bool hasServices = item.contains("services") && item["services"].is_array() && !item["services"].empty();
+        if (!lowFilter.empty()) {
+            std::string hay = name + " " + desc + " " + author + " " + category;
+            if (item.contains("tags") && item["tags"].is_array()) {
+                for (const Json& tg : item["tags"]) {
+                    if (tg.is_string()) hay += " " + tg.get<std::string>();
                 }
             }
+            if (toLower(hay).find(lowFilter) == std::string::npos) continue;
+        }
+
+        float rgb[4] = {0.23f, 0.51f, 0.96f, 1.0f};
+        ParseHexColor(accentHex, rgb);
+        const int ar = static_cast<int>(rgb[0] * 255.0f);
+        const int ag = static_cast<int>(rgb[1] * 255.0f);
+        const int ab = static_cast<int>(rgb[2] * 255.0f);
+        const bool modInstalled = isInstalled(id);
+
+        ImGui::PushID(id.c_str());
+        dl->ChannelsSplit(2);
+        dl->ChannelsSetCurrent(1);
+        const ImVec2 cardMin = ImGui::GetCursorScreenPos();
+        const float cardW = ImGui::GetContentRegionAvail().x;
+        const float iconSz = 56.0f;
+        const float padX = 14.0f;
+        const float padY = 14.0f;
+
+        // Draw real PNG icon if bundled in marketplace/icons/<id>.png, else colored monogram badge.
+        const ImVec2 iconMin(cardMin.x + padX, cardMin.y + padY);
+        const ImVec2 iconMax(iconMin.x + iconSz, iconMin.y + iconSz);
+        int iconW = 0, iconH = 0;
+        uintptr_t iconTex = 0;
+        {
+            std::error_code iec;
+            const std::filesystem::path appIcon = m_options.appDir / "marketplace" / "icons" / (id + ".png");
+            const std::filesystem::path cwdIcon = std::filesystem::path("marketplace") / "icons" / (id + ".png");
+            if (std::filesystem::is_regular_file(appIcon, iec)) {
+                iconTex = LoadGpuTexture(appIcon, iconW, iconH);
+            } else if (std::filesystem::is_regular_file(cwdIcon, iec)) {
+                iconTex = LoadGpuTexture(cwdIcon, iconW, iconH);
+            }
+        }
+        if (iconTex != 0) {
+            dl->AddImageRounded(static_cast<ImTextureID>(iconTex), iconMin, iconMax, ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, 12.0f);
+            dl->AddRect(iconMin, iconMax, IM_COL32(255, 255, 255, 28), 12.0f, 0, 1.0f);
+        } else {
+            dl->AddRectFilled(iconMin, iconMax, IM_COL32(ar, ag, ab, 48), 12.0f);
+            dl->AddRect(iconMin, iconMax, IM_COL32(ar, ag, ab, 175), 12.0f, 0, 1.3f);
+            if (fonts.bold) ImGui::PushFont(fonts.bold);
+            const ImVec2 glyphSz = ImGui::CalcTextSize(iconText.c_str());
+            dl->AddText(ImVec2(iconMin.x + (iconSz - glyphSz.x) * 0.5f, iconMin.y + (iconSz - glyphSz.y) * 0.5f),
+                        IM_COL32(ar, ag, ab, 255), iconText.c_str());
+            if (fonts.bold) ImGui::PopFont();
+        }
+
+        // Indent ALL card text & buttons cleanly to the right of the icon (fixes overlap).
+        const float textLeft = padX + iconSz + 14.0f;
+        ImGui::SetCursorScreenPos(ImVec2(cardMin.x, cardMin.y + padY));
+        ImGui::Indent(textLeft);
+        ImGui::PushTextWrapPos(cardMin.x + cardW - 16.0f);
+
+        if (fonts.bold) ImGui::PushFont(fonts.bold);
+        ImGui::TextColored(ImVec4(0.93f, 0.95f, 0.98f, 1.0f), "%s", name.c_str());
+        if (fonts.bold) ImGui::PopFont();
+
+        ImGui::SameLine();
+        ImGui::TextDisabled("v%s  ·  %s", ver.c_str(), author.c_str());
+
+        if (modInstalled) {
             ImGui::SameLine();
+            ImGui::TextColored(ImVec4(0.26f, 0.85f, 0.56f, 1.0f), "● Installed");
+        }
+
+        // Crisp rounded metadata pills (no raw brackets).
+        auto drawPill = [&](const std::string& label, int pr, int pg, int pb) {
+            const ImVec2 pPos = ImGui::GetCursorScreenPos();
+            const ImVec2 tSz = ImGui::CalcTextSize(label.c_str());
+            const ImVec2 pMax(pPos.x + tSz.x + 12.0f, pPos.y + tSz.y + 4.0f);
+            dl->AddRectFilled(pPos, pMax, IM_COL32(pr, pg, pb, 40), 4.0f);
+            dl->AddRect(pPos, pMax, IM_COL32(pr, pg, pb, 120), 4.0f, 0, 1.0f);
+            dl->AddText(ImVec2(pPos.x + 6.0f, pPos.y + 2.0f), IM_COL32(pr, pg, pb, 245), label.c_str());
+            ImGui::Dummy(ImVec2(tSz.x + 12.0f, tSz.y + 4.0f));
+        };
+        ImGui::Dummy(ImVec2(0.0f, 1.0f));
+        drawPill(category, ar, ag, ab);
+        if (hasServices) {
+            ImGui::SameLine(0.0f, 6.0f);
+            drawPill("service", 235, 190, 90);
+        }
+
+        ImGui::Dummy(ImVec2(0.0f, 3.0f));
+        ImGui::TextColored(ImVec4(0.73f, 0.76f, 0.81f, 1.0f), "%s", desc.c_str());
+        ImGui::Dummy(ImVec2(0.0f, 5.0f));
+
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 5.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(11.0f, 4.0f));
+        if (modInstalled) {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.18f, 0.22f, 0.28f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.25f, 0.30f, 0.38f, 1.0f));
+            if (ImGui::SmallButton("Update")) {
+                try { installBundle(item); } catch (const std::exception& e) { m_messages.push_back({"error", e.what()}); }
+            }
+            ImGui::PopStyleColor(2);
+            ImGui::SameLine(0.0f, 6.0f);
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.32f, 0.16f, 0.18f, 0.85f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.68f, 0.22f, 0.24f, 1.0f));
             if (ImGui::SmallButton("Uninstall")) {
                 std::string err;
                 m_mods.RemoveMod(id, err);
-                if (item.contains("services") && item["services"].is_array()) {
+                if (hasServices) {
                     for (const Json& svc : item["services"]) {
                         std::string serr;
                         m_services.RemoveService(svc.value("name", ""), serr);
                     }
                 }
             }
+            ImGui::PopStyleColor(2);
         } else {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(rgb[0], rgb[1], rgb[2], 0.85f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(rgb[0], rgb[1], rgb[2], 1.0f));
             if (ImGui::SmallButton("Install")) {
-                try {
-                    installBundle(item);
-                } catch (const std::exception& e) {
-                    m_messages.push_back({"error", e.what()});
-                }
+                try { installBundle(item); } catch (const std::exception& e) { m_messages.push_back({"error", e.what()}); }
             }
+            ImGui::PopStyleColor(2);
         }
-        ImGui::Spacing();
-        ImGui::Separator();
+        ImGui::PopStyleVar(2);
+        ImGui::PopTextWrapPos();
+        ImGui::Unindent(textLeft);
+
+        const float cardMaxY = std::max(ImGui::GetCursorScreenPos().y + padY - 2.0f, iconMax.y + padY);
+        dl->ChannelsSetCurrent(0);
+        const ImVec2 cMin(cardMin.x + 2.0f, cardMin.y);
+        const ImVec2 cMax(cardMin.x + cardW - 2.0f, cardMaxY);
+        dl->AddRectFilled(cMin, cMax, IM_COL32(25, 27, 33, 225), 10.0f);
+        dl->AddRect(cMin, cMax, IM_COL32(255, 255, 255, 18), 10.0f, 0, 1.0f);
+        dl->AddRectFilled(cMin, ImVec2(cMin.x + 3.0f, cMax.y), IM_COL32(ar, ag, ab, 210), 10.0f, ImDrawFlags_RoundCornersLeft);
+        dl->ChannelsMerge();
+
+        ImGui::SetCursorScreenPos(ImVec2(cardMin.x, cardMaxY));
+        ImGui::Dummy(ImVec2(0.0f, 10.0f));
         ImGui::PopID();
     }
     ImGui::EndChild();
 
+    ImGui::Separator();
+    ImGui::Spacing();
     ImGui::TextDisabled("Install from direct .py URL:");
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(8.0f, 5.0f));
     ImGui::SetNextItemWidth(140.0f);
     ImGui::InputTextWithHint("##mkt_name", "mod_id", &m_marketCustomName);
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(-84.0f);
+    ImGui::SetNextItemWidth(-90.0f);
     ImGui::InputTextWithHint("##mkt_url", "https://raw.githubusercontent.com/.../mod.py", &m_marketCustomUrl);
     ImGui::SameLine();
-    if (ImGui::Button("Install", ImVec2(76.0f, 0.0f)) && !m_marketCustomName.empty() && !m_marketCustomUrl.empty()) {
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(m_theme.accent[0], m_theme.accent[1], m_theme.accent[2], 0.90f));
+    if (ImGui::Button("Install", ImVec2(82.0f, 0.0f)) && !m_marketCustomName.empty() && !m_marketCustomUrl.empty()) {
         try {
             m_registry.Call(*this, "mod.install", {{"name", m_marketCustomName}, {"url", m_marketCustomUrl}, {"scope", m_marketScope == 1 ? "global" : "local"}});
             m_marketCustomName.clear();
@@ -2312,6 +2439,8 @@ void App::DrawMarketplacePanel() {
             m_messages.push_back({"error", e.what()});
         }
     }
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(2);
     ImGui::End();
 }
 
@@ -2824,9 +2953,12 @@ void App::DrawChatPanel(const char* gpuBackend) {
     }
 
     const float chipsHeight = m_pendingMedia.empty() ? 0.0f : (ImGui::GetFrameHeightWithSpacing() + 4.0f);
-    const float statusLineHeight = ImGui::GetTextLineHeightWithSpacing() + 2.0f;
-    const float footerHeight = ImGui::GetFrameHeightWithSpacing() + 14.0f + chipsHeight + statusLineHeight;
-    ImGui::BeginChild("ChatScroll", ImVec2(0.0f, -footerHeight), true);
+    const float statusLineHeight = ImGui::GetTextLineHeightWithSpacing() + 4.0f;
+    const float footerHeight = ImGui::GetFrameHeightWithSpacing() + 26.0f + chipsHeight + statusLineHeight;
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 10.0f));
+    ImGui::BeginChild("ChatScroll", ImVec2(0.0f, -footerHeight), false);
+    ImGui::PopStyleVar();
+    ImDrawList* chatDl = ImGui::GetWindowDrawList();
     for (size_t idx = 0; idx < m_messages.size(); ++idx) {
         const ChatMessage& msg = m_messages[idx];
         ImGui::PushID(static_cast<int>(idx));
@@ -2835,31 +2967,74 @@ void App::DrawChatPanel(const char* gpuBackend) {
             const bool isTool = msg.role == "tool";
             std::string preview = msg.text;
             if (const size_t nl = preview.find('\n'); nl != std::string::npos) preview.resize(nl);
-            if (preview.size() > 72) preview = TruncateUtf8(preview, 72) + "...";
-            const std::string label = (isTool ? "Tool: " : "Thinking: ") + preview;
-            ImGui::PushStyleColor(ImGuiCol_Text, isTool ? ImVec4(0.88f, 0.74f, 0.38f, 0.90f) : ImVec4(0.55f, 0.56f, 0.59f, 1.0f));
+            if (preview.size() > 76) preview = TruncateUtf8(preview, 76) + "...";
+            const std::string label = (isTool ? "Tool  " : "Thinking  ") + preview;
+
+            chatDl->ChannelsSplit(2);
+            chatDl->ChannelsSetCurrent(1);
+            const ImVec2 rowMin = ImGui::GetCursorScreenPos();
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 6.0f);
+            ImGui::PushStyleColor(ImGuiCol_Text, isTool ? ImVec4(0.92f, 0.78f, 0.42f, 0.90f) : ImVec4(0.58f, 0.60f, 0.65f, 0.95f));
+            ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0.18f, 0.19f, 0.22f, 0.0f));
+            ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImVec4(1.0f, 1.0f, 1.0f, 0.04f));
+            ImGui::PushStyleColor(ImGuiCol_HeaderActive, ImVec4(1.0f, 1.0f, 1.0f, 0.06f));
             if (ImGui::TreeNodeEx("##compact", ImGuiTreeNodeFlags_SpanAvailWidth, "%s", label.c_str())) {
-                ImGui::PopStyleColor();
+                ImGui::PopStyleColor(4);
                 const UiFonts& fonts = GetFonts();
                 if (isTool && fonts.mono) ImGui::PushFont(fonts.mono);
                 ImGui::TextWrapped("%s", msg.text.c_str());
                 if (isTool && fonts.mono) ImGui::PopFont();
                 ImGui::TreePop();
             } else {
-                ImGui::PopStyleColor();
+                ImGui::PopStyleColor(4);
             }
+            const float rowMaxY = ImGui::GetCursorScreenPos().y;
+            const float availW = ImGui::GetContentRegionAvail().x;
+            chatDl->ChannelsSetCurrent(0);
+            const ImU32 pillBg = isTool ? IM_COL32(36, 33, 24, 155) : IM_COL32(28, 30, 35, 135);
+            chatDl->AddRectFilled(ImVec2(rowMin.x + 2.0f, rowMin.y - 1.0f), ImVec2(rowMin.x + availW - 2.0f, rowMaxY - 1.0f), pillBg, 5.0f);
+            chatDl->ChannelsMerge();
+            ImGui::Dummy(ImVec2(0.0f, 2.0f));
             ImGui::PopID();
             continue;
         }
 
+        const bool isUser = msg.role == "user";
+        const bool isAssistant = msg.role == "assistant";
+        const bool isError = msg.role == "error";
+        const ImU32 accentCol = IM_COL32(
+            static_cast<int>(m_theme.accent[0] * 255.0f),
+            static_cast<int>(m_theme.accent[1] * 255.0f),
+            static_cast<int>(m_theme.accent[2] * 255.0f),
+            235);
+        const ImU32 stripeCol = isUser ? accentCol
+                              : isAssistant ? IM_COL32(68, 204, 138, 225)
+                              : isError ? IM_COL32(242, 96, 96, 235)
+                              : IM_COL32(110, 116, 128, 160);
+        const ImU32 cardBg = isUser ? IM_COL32(29, 36, 48, 210)
+                           : isAssistant ? IM_COL32(24, 26, 31, 210)
+                           : isError ? IM_COL32(46, 24, 26, 215)
+                           : IM_COL32(22, 23, 27, 165);
+
+        chatDl->ChannelsSplit(2);
+        chatDl->ChannelsSetCurrent(1);
+        const ImVec2 cardMin = ImGui::GetCursorScreenPos();
+        const float cardW = ImGui::GetContentRegionAvail().x;
+        ImGui::Dummy(ImVec2(0.0f, 6.0f));
+        ImGui::Indent(14.0f);
+        ImGui::PushTextWrapPos(cardMin.x + cardW - 14.0f);
+
         const UiFonts& fonts = GetFonts();
         if (fonts.bold) ImGui::PushFont(fonts.bold);
-        if (msg.role == "user") {
+        if (isUser) {
             ImGui::TextColored(ImVec4(m_theme.accent[0], m_theme.accent[1], m_theme.accent[2], 1.0f), "You");
-        } else if (msg.role == "assistant") {
+        } else if (isAssistant) {
             ImGui::TextColored(ImVec4(0.42f, 0.85f, 0.62f, 1.0f), "Agent");
-            ImGui::SameLine();
+            ImGui::SameLine(std::max(0.0f, cardW - 122.0f));
             if (fonts.regular) ImGui::PushFont(fonts.regular);
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4.0f);
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(1.0f, 1.0f, 1.0f, 0.06f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(1.0f, 1.0f, 1.0f, 0.14f));
             if (ImGui::SmallButton("Copy")) {
                 ImGui::SetClipboardText(msg.text.c_str());
             }
@@ -2867,6 +3042,8 @@ void App::DrawChatPanel(const char* gpuBackend) {
             if (ImGui::SmallButton("Select")) {
                 ImGui::OpenPopup("##select_msg_popup");
             }
+            ImGui::PopStyleColor(2);
+            ImGui::PopStyleVar();
             if (ImGui::BeginPopup("##select_msg_popup")) {
                 ImGui::TextDisabled("Select any snippet and press Ctrl+C:");
                 std::string selBuf = msg.text;
@@ -2881,21 +3058,23 @@ void App::DrawChatPanel(const char* gpuBackend) {
                 ImGui::EndPopup();
             }
             if (fonts.regular) ImGui::PopFont();
-        } else if (msg.role == "error") {
+        } else if (isError) {
             ImGui::TextColored(ImVec4(0.95f, 0.38f, 0.38f, 1.0f), "Error");
         } else {
             ImGui::TextDisabled("Kernel");
         }
         if (fonts.bold) ImGui::PopFont();
 
-        if (msg.role == "assistant" || msg.role == "user") {
+        ImGui::Dummy(ImVec2(0.0f, 2.0f));
+        if (isAssistant || isUser) {
             DrawMarkdown(msg.text, m_theme.accent);
         } else {
             ImGui::TextWrapped("%s", msg.text.c_str());
         }
         for (const std::string& texKey : msg.imageKeys) {
+            std::error_code tec;
             int tw = 0, th = 0;
-            const uintptr_t tex = std::filesystem::is_regular_file(texKey)
+            const uintptr_t tex = std::filesystem::is_regular_file(texKey, tec)
                 ? LoadGpuTexture(texKey, tw, th)
                 : LoadGpuTextureFromMemory(texKey, {}, tw, th);
             if (tex != 0 && tw > 0 && th > 0) {
@@ -2904,9 +3083,19 @@ void App::DrawChatPanel(const char* gpuBackend) {
                 ImGui::Image(static_cast<ImTextureID>(tex), ImVec2(static_cast<float>(tw) * scale, static_cast<float>(th) * scale));
             }
         }
-        ImGui::Spacing();
-        ImGui::Separator();
-        ImGui::Spacing();
+        ImGui::PopTextWrapPos();
+        ImGui::Unindent(14.0f);
+        ImGui::Dummy(ImVec2(0.0f, 8.0f));
+        const float cardMaxY = ImGui::GetCursorScreenPos().y;
+
+        chatDl->ChannelsSetCurrent(0);
+        const ImVec2 cMin(cardMin.x + 2.0f, cardMin.y);
+        const ImVec2 cMax(cardMin.x + cardW - 2.0f, cardMaxY - 2.0f);
+        chatDl->AddRectFilled(cMin, cMax, cardBg, 7.0f);
+        chatDl->AddRect(cMin, cMax, IM_COL32(255, 255, 255, 16), 7.0f, 0, 1.0f);
+        chatDl->AddRectFilled(cMin, ImVec2(cMin.x + 3.0f, cMax.y), stripeCol, 7.0f, ImDrawFlags_RoundCornersLeft);
+        chatDl->ChannelsMerge();
+        ImGui::Dummy(ImVec2(0.0f, 6.0f));
         ImGui::PopID();
     }
 
@@ -2929,6 +3118,43 @@ void App::DrawChatPanel(const char* gpuBackend) {
         ImGui::Spacing();
         ImGui::Separator();
         ImGui::PopID();
+    }
+
+    const bool turnActive = (m_agent && m_agent->IsTurnActive());
+    if (turnActive) {
+        const float t = static_cast<float>(ImGui::GetTime());
+        const float elapsed = m_turnStartTime.time_since_epoch().count() > 0
+            ? std::chrono::duration<float>(std::chrono::steady_clock::now() - m_turnStartTime).count()
+            : 0.0f;
+        const ImVec2 pMin = ImGui::GetCursorScreenPos();
+        const float cardW = ImGui::GetContentRegionAvail().x;
+        const float cardH = 34.0f;
+        const ImVec2 cMin(pMin.x + 2.0f, pMin.y + 2.0f);
+        const ImVec2 cMax(pMin.x + std::min(cardW - 2.0f, 260.0f), pMin.y + 2.0f + cardH);
+        chatDl->AddRectFilled(cMin, cMax, IM_COL32(24, 30, 40, 220), 8.0f);
+        chatDl->AddRect(cMin, cMax, IM_COL32(255, 255, 255, 18), 8.0f, 0, 1.0f);
+
+        const int ar = static_cast<int>(m_theme.accent[0] * 255.0f);
+        const int ag = static_cast<int>(m_theme.accent[1] * 255.0f);
+        const int ab = static_cast<int>(m_theme.accent[2] * 255.0f);
+        chatDl->AddRectFilled(cMin, ImVec2(cMin.x + 3.0f, cMax.y), IM_COL32(ar, ag, ab, 230), 8.0f, ImDrawFlags_RoundCornersLeft);
+
+        const float dotY = cMin.y + cardH * 0.5f;
+        for (int i = 0; i < 3; ++i) {
+            const float phase = t * 6.0f - static_cast<float>(i) * 0.75f;
+            const float pulse = 0.5f + 0.5f * std::sin(phase);
+            const float radius = 2.8f + pulse * 1.4f;
+            const int alpha = static_cast<int>(90.0f + pulse * 165.0f);
+            chatDl->AddCircleFilled(ImVec2(cMin.x + 18.0f + static_cast<float>(i) * 11.0f, dotY - pulse * 2.0f),
+                                    radius, IM_COL32(ar, ag, ab, alpha));
+        }
+
+        const char* stateLabel = m_streamingAssistant ? "Responding" : m_streamingThought ? "Thinking" : "Working";
+        char buf[64] = {};
+        std::snprintf(buf, sizeof(buf), "%s...  %.1fs", stateLabel, elapsed);
+        chatDl->AddText(ImVec2(cMin.x + 54.0f, dotY - ImGui::GetTextLineHeight() * 0.5f),
+                        IM_COL32(205, 214, 228, 230), buf);
+        ImGui::Dummy(ImVec2(0.0f, cardH + 10.0f));
     }
 
     if (m_scrollToBottom) {
@@ -2988,14 +3214,19 @@ void App::DrawChatPanel(const char* gpuBackend) {
         tryPasteMedia();
     }
 
+    ImGui::Spacing();
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 7.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10.0f, 7.0f));
     const bool active = m_agent && m_agent->IsTurnActive();
     const float buttonWidth = active ? 236.0f : 156.0f;
     ImGui::SetNextItemWidth(-(buttonWidth + ImGui::GetStyle().ItemSpacing.x));
+    ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.11f, 0.12f, 0.15f, 1.0f));
     const bool submitted = ImGui::InputTextWithHint(
         "##chat_input",
         "Message Antigravity (Ctrl+V: image/audio/video/file), or /ops, /theme #RRGGBB...",
         &m_input,
         ImGuiInputTextFlags_EnterReturnsTrue);
+    ImGui::PopStyleColor();
     RecordCoreWidget("Chat", "input", "chat_input");
     ImGui::SameLine();
     if (ImGui::Button("Media", ImVec2(64.0f, 0.0f))) {
@@ -3006,18 +3237,25 @@ void App::DrawChatPanel(const char* gpuBackend) {
     }
     RecordCoreWidget("Chat", "button", "Media");
     ImGui::SameLine();
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(m_theme.accent[0], m_theme.accent[1], m_theme.accent[2], 0.90f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(m_theme.accent[0], m_theme.accent[1], m_theme.accent[2], 1.0f));
     if (ImGui::Button("Send", ImVec2(76.0f, 0.0f)) || submitted) {
         SubmitPrompt();
         ImGui::SetKeyboardFocusHere(-1);
     }
+    ImGui::PopStyleColor(2);
     RecordCoreWidget("Chat", "button", "Send");
     if (active) {
         ImGui::SameLine();
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.75f, 0.24f, 0.26f, 0.90f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.88f, 0.28f, 0.30f, 1.0f));
         if (ImGui::Button("Stop", ImVec2(76.0f, 0.0f))) {
             m_agent->Cancel();
         }
+        ImGui::PopStyleColor(2);
         RecordCoreWidget("Chat", "button", "Stop");
     }
+    ImGui::PopStyleVar(2);
 
     const std::string status = m_agent ? m_agent->StatusText() : "disconnected";
     const std::string modeLabel = m_agent
@@ -3068,6 +3306,7 @@ void App::SubmitPrompt() {
     m_mods.EmitEvent("chat_message", {{"role", "user"}, {"text", prompt}});
     m_streamingAssistant = false;
     m_streamingThought = false;
+    m_turnStartTime = std::chrono::steady_clock::now();
 
     if (prompt == "/ops") {
         m_messages.push_back({"system", m_registry.DescribeAll().dump(2)});

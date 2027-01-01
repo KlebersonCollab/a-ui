@@ -137,6 +137,12 @@ pub fn build(b: *std.Build) void {
         .install_dir = .bin,
         .install_subdir = "assets",
     });
+    b.installDirectory(.{
+        .source_dir = b.path("marketplace"),
+        .install_dir = .bin,
+        .install_subdir = "marketplace",
+        .exclude_extensions = &.{".pyc"},
+    });
 
     const run = b.addRunArtifact(exe);
     run.step.dependOn(b.getInstallStep());
