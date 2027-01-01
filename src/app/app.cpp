@@ -17,6 +17,17 @@
 
 #if !defined(_WIN32)
 #include <unistd.h>
+#else
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#ifdef StartService
+#undef StartService
+#endif
 #endif
 
 namespace aui {
@@ -36,12 +47,19 @@ std::filesystem::path GlobalConfigPath() {
     return dir.empty() ? std::filesystem::path{} : (dir / "config.json");
 }
 
+const char* UpdaterBinaryName() {
+#if defined(_WIN32)
+    return "aui-update.exe";
+#else
+    return "aui-update";
+#endif
+}
+
 bool SpawnUpdaterProcess(const std::filesystem::path& updater,
                          const std::filesystem::path& sourceExe,
                          const std::filesystem::path& targetExe,
                          const std::filesystem::path& workspace,
                          std::string& error) {
-#if !defined(_WIN32)
     std::error_code ec;
     if (!std::filesystem::is_regular_file(updater, ec)) {
         error = "Updater binary not found: " + updater.string();
@@ -51,12 +69,13 @@ bool SpawnUpdaterProcess(const std::filesystem::path& updater,
         error = "New binary not found: " + sourceExe.string();
         return false;
     }
-    const std::string pidStr = std::to_string(getpid());
     const std::string srcStr = sourceExe.string();
     const std::string dstStr = targetExe.string();
     const std::filesystem::path absWs = std::filesystem::absolute(workspace, ec);
     const std::string wsStr = (ec || absWs.empty()) ? workspace.string() : absWs.string();
 
+#if !defined(_WIN32)
+    const std::string pidStr = std::to_string(getpid());
     const pid_t pid = fork();
     if (pid < 0) {
         error = "Failed to fork updater process.";
@@ -69,11 +88,80 @@ bool SpawnUpdaterProcess(const std::filesystem::path& updater,
     }
     return true;
 #else
-    (void)updater; (void)sourceExe; (void)targetExe; (void)workspace;
-    error = "Self-update restart is not supported on this platform yet.";
-    return false;
+    const std::string pidStr = std::to_string(GetCurrentProcessId());
+    std::string cmd = "\"" + updater.string() + "\" " + pidStr + " \"" + srcStr + "\" \"" + dstStr + "\" \"" + wsStr + "\"";
+    STARTUPINFOA si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    const DWORD flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
+    if (!CreateProcessA(nullptr, cmd.data(), nullptr, nullptr, FALSE, flags, nullptr, nullptr, &si, &pi)) {
+        error = "Failed to launch updater process (Win32 error " + std::to_string(GetLastError()) + ").";
+        return false;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return true;
 #endif
 }
+
+#if defined(_WIN32)
+bool RunHiddenProcessWindows(std::string cmd, std::string* capturedOut, DWORD& exitCode) {
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+
+    HANDLE readPipe = nullptr;
+    HANDLE writePipe = nullptr;
+    if (capturedOut) {
+        if (!CreatePipe(&readPipe, &writePipe, &sa, 0)) return false;
+        SetHandleInformation(readPipe, HANDLE_FLAG_INHERIT, 0);
+    }
+
+    STARTUPINFOA si{};
+    si.cb = sizeof(si);
+    if (capturedOut) {
+        si.dwFlags |= STARTF_USESTDHANDLES;
+        si.hStdOutput = writePipe;
+        si.hStdError = nullptr;
+        si.hStdInput = nullptr;
+    }
+
+    PROCESS_INFORMATION pi{};
+    const BOOL ok = CreateProcessA(nullptr, cmd.data(), nullptr, nullptr, capturedOut ? TRUE : FALSE,
+                                   CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+    if (writePipe) CloseHandle(writePipe);
+    if (!ok) {
+        if (readPipe) CloseHandle(readPipe);
+        return false;
+    }
+
+    if (capturedOut && readPipe) {
+        char buf[1024];
+        DWORD readBytes = 0;
+        while (ReadFile(readPipe, buf, sizeof(buf), &readBytes, nullptr) && readBytes > 0) {
+            capturedOut->append(buf, readBytes);
+        }
+        CloseHandle(readPipe);
+    }
+
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    exitCode = 1;
+    GetExitCodeProcess(pi.hProcess, &exitCode);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return true;
+}
+
+std::string EscapePowerShellSingleQuoted(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    for (char c : s) {
+        if (c == '\'') out += "''";
+        else out.push_back(c);
+    }
+    return out;
+}
+#endif
 
 std::string TruncateUtf8(const std::string& s, size_t maxBytes) {
     if (s.size() <= maxBytes) return s;
@@ -670,8 +758,59 @@ void App::InstallRemoteUpdate() {
     }
     SaveActiveChat();
     SaveState();
-    const std::filesystem::path updater = m_options.appDir / "aui-update";
+    const std::filesystem::path updater = m_options.appDir / UpdaterBinaryName();
     const std::filesystem::path newExe = std::filesystem::path(stageDir) / "aui";
+    std::string err;
+    if (SpawnUpdaterProcess(updater, newExe, m_options.exePath, m_options.workspace, err)) {
+        m_restartRequested = true;
+    } else {
+        m_messages.push_back({"error", "Update downloaded but restart failed: " + err});
+        m_scrollToBottom = true;
+    }
+#else
+    std::error_code ec;
+    const std::filesystem::path stageDir = std::filesystem::temp_directory_path(ec) / "aui-release-update";
+    std::filesystem::remove_all(stageDir, ec);
+    std::filesystem::create_directories(stageDir, ec);
+    const std::filesystem::path archive = stageDir / "release.zip";
+
+    DWORD exitCode = 1;
+    bool ran = false;
+    const std::filesystem::path bundledPy = FindPythonFile("python/runtime/python.exe");
+    if (std::filesystem::is_regular_file(bundledPy, ec)) {
+        const std::filesystem::path scriptPath = stageDir / "dl_update.py";
+        {
+            std::ofstream script(scriptPath, std::ios::trunc);
+            script << "import urllib.request, zipfile\n"
+                   << "req = urllib.request.Request(" << Json(m_remoteUpdateUrl).dump() << ", headers={'User-Agent': 'a-ui'})\n"
+                   << "data = urllib.request.urlopen(req, timeout=60).read()\n"
+                   << "open(" << Json(archive.string()).dump() << ", 'wb').write(data)\n"
+                   << "with zipfile.ZipFile(" << Json(archive.string()).dump() << ", 'r') as zf:\n"
+                   << "    zf.extractall(" << Json(stageDir.string()).dump() << ")\n";
+        }
+        const std::string cmd = "\"" + bundledPy.string() + "\" \"" + scriptPath.string() + "\"";
+        ran = RunHiddenProcessWindows(cmd, nullptr, exitCode);
+    } else {
+        const std::string psCmd =
+            "powershell.exe -NoProfile -NonInteractive -Command \""
+            "$ProgressPreference='SilentlyContinue'; "
+            "Invoke-WebRequest -Uri '" + EscapePowerShellSingleQuoted(m_remoteUpdateUrl) +
+            "' -OutFile '" + EscapePowerShellSingleQuoted(archive.string()) + "'; "
+            "Expand-Archive -Path '" + EscapePowerShellSingleQuoted(archive.string()) +
+            "' -DestinationPath '" + EscapePowerShellSingleQuoted(stageDir.string()) + "' -Force\"";
+        ran = RunHiddenProcessWindows(psCmd, nullptr, exitCode);
+    }
+
+    if (!ran || exitCode != 0) {
+        m_messages.push_back({"error", "Failed to download release " + m_remoteUpdateTag});
+        m_scrollToBottom = true;
+        return;
+    }
+
+    SaveActiveChat();
+    SaveState();
+    const std::filesystem::path updater = m_options.appDir / UpdaterBinaryName();
+    const std::filesystem::path newExe = stageDir / "aui.exe";
     std::string err;
     if (SpawnUpdaterProcess(updater, newExe, m_options.exePath, m_options.workspace, err)) {
         m_restartRequested = true;
@@ -685,7 +824,7 @@ void App::InstallRemoteUpdate() {
 void App::TriggerRestartToUpdate() {
     SaveActiveChat();
     SaveState();
-    const std::filesystem::path updater = m_options.appDir / "aui-update";
+    const std::filesystem::path updater = m_options.appDir / UpdaterBinaryName();
     std::string err;
     if (SpawnUpdaterProcess(updater, m_options.exePath, m_options.exePath, m_options.workspace, err)) {
         m_restartRequested = true;
@@ -707,12 +846,19 @@ void App::CheckForRemoteUpdateAsync(bool silentIfUpToDate) {
     const std::string repo = m_githubRepo;
 #if defined(_WIN32)
     const std::string assetName = "a-ui-windows-x64.zip";
+    const std::filesystem::path bundledPy = FindPythonFile("python/runtime/python.exe");
 #elif defined(__APPLE__)
     const std::string assetName = "a-ui-macos-arm64.tar.gz";
 #else
     const std::string assetName = "a-ui-linux-x64.tar.gz";
 #endif
-    std::thread([repo, assetName, silentIfUpToDate]() {
+    std::thread([repo, assetName, silentIfUpToDate
+#if defined(_WIN32)
+                 , bundledPy
+#endif
+    ]() {
+        std::string out;
+#if !defined(_WIN32)
         const std::string cmd =
             "python3 - <<'PY'\n"
             "import urllib.request, urllib.error, json\n"
@@ -738,12 +884,54 @@ void App::CheckForRemoteUpdateAsync(bool silentIfUpToDate) {
             "    print(json.dumps({'error': str(ex)}))\n"
             "PY\n";
         FILE* pipe = popen(cmd.c_str(), "r");
-        std::string out;
         if (pipe) {
             char buf[1024];
             while (fgets(buf, sizeof(buf), pipe)) out += buf;
             pclose(pipe);
         }
+#else
+        DWORD exitCode = 1;
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(bundledPy, ec)) {
+            const std::filesystem::path scriptPath = std::filesystem::temp_directory_path(ec) / "aui_check_update.py";
+            {
+                std::ofstream script(scriptPath, std::ios::trunc);
+                script << "import urllib.request, urllib.error, json\n"
+                       << "hdr = {'User-Agent': 'a-ui'}\n"
+                       << "repo = " << Json(repo).dump() << "\n"
+                       << "want = " << Json(assetName).dump() << "\n"
+                       << "try:\n"
+                       << "    req = urllib.request.Request('https://github.com/' + repo + '/releases/latest', headers=hdr, method='HEAD')\n"
+                       << "    with urllib.request.urlopen(req, timeout=6) as r:\n"
+                       << "        final_url = r.geturl()\n"
+                       << "    tag = final_url.rstrip('/').split('/tag/')[-1] if '/tag/' in final_url else ''\n"
+                       << "    if tag:\n"
+                       << "        url = 'https://github.com/' + repo + '/releases/download/' + tag + '/' + want\n"
+                       << "        print(json.dumps({'tag': tag, 'url': url}))\n"
+                       << "    else:\n"
+                       << "        d = json.loads(urllib.request.urlopen(urllib.request.Request('https://api.github.com/repos/' + repo + '/releases/latest', headers=hdr), timeout=6).read())\n"
+                       << "        tag = d.get('tag_name', '')\n"
+                       << "        url = next((a.get('browser_download_url','') for a in d.get('assets',[]) if a.get('name') == want), '')\n"
+                       << "        print(json.dumps({'tag': tag, 'url': url}))\n"
+                       << "except urllib.error.HTTPError as e:\n"
+                       << "    print(json.dumps({'error': 'GitHub HTTP ' + str(e.code)}))\n"
+                       << "except Exception as ex:\n"
+                       << "    print(json.dumps({'error': str(ex)}))\n";
+            }
+            const std::string cmd = "\"" + bundledPy.string() + "\" \"" + scriptPath.string() + "\"";
+            RunHiddenProcessWindows(cmd, &out, exitCode);
+        } else {
+            const std::string psCmd =
+                "powershell.exe -NoProfile -NonInteractive -Command \""
+                "$ErrorActionPreference='Stop'; "
+                "try { "
+                "$d = Invoke-RestMethod -Uri 'https://api.github.com/repos/" + EscapePowerShellSingleQuoted(repo) + "/releases/latest' -Headers @{'User-Agent'='a-ui'} -TimeoutSec 6; "
+                "$a = $d.assets | Where-Object { $_.name -eq '" + EscapePowerShellSingleQuoted(assetName) + "' } | Select-Object -First 1; "
+                "@{tag=[string]$d.tag_name; url=[string]$a.browser_download_url} | ConvertTo-Json -Compress "
+                "} catch { @{error=[string]$_.Exception.Message} | ConvertTo-Json -Compress }\"";
+            RunHiddenProcessWindows(psCmd, &out, exitCode);
+        }
+#endif
         std::lock_guard<std::mutex> lock(g_remoteCheckMutex);
         g_remoteCheckResult = std::move(out);
         g_remoteCheckSilent = silentIfUpToDate;

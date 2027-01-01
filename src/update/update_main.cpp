@@ -9,6 +9,12 @@
 #include <csignal>
 #include <unistd.h>
 #else
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 #endif
 
@@ -34,6 +40,40 @@ void CopyDirIfExists(const fs::path& src, const fs::path& dst) {
     if (!fs::is_directory(src, ec)) return;
     fs::create_directories(dst, ec);
     fs::copy(src, dst, fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
+}
+
+bool ReplaceFileWithRetry(const fs::path& src, const fs::path& dst, std::error_code& ec) {
+    for (int attempt = 0; attempt < 20; ++attempt) {
+#if defined(_WIN32)
+        if (MoveFileExW(src.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            ec.clear();
+            return true;
+        }
+        ec = std::error_code(static_cast<int>(GetLastError()), std::system_category());
+#else
+        fs::rename(src, dst, ec);
+        if (!ec) return true;
+#endif
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    }
+    return false;
+}
+
+bool SamePath(const fs::path& a, const fs::path& b) {
+    std::error_code ec;
+    if (fs::exists(a, ec) && fs::exists(b, ec)) {
+        if (fs::equivalent(a, b, ec) && !ec) return true;
+    }
+    return fs::weakly_canonical(a, ec) == fs::weakly_canonical(b, ec);
+}
+
+void CopyFileWithRetry(const fs::path& src, const fs::path& dst) {
+    std::error_code ec;
+    if (!fs::is_regular_file(src, ec)) return;
+    for (int attempt = 0; attempt < 10; ++attempt) {
+        if (fs::copy_file(src, dst, fs::copy_options::overwrite_existing, ec)) return;
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    }
 }
 
 void SpawnApp(const fs::path& exe, const std::string& workspace) {
@@ -83,31 +123,38 @@ int main(int argc, char** argv) {
 
     std::error_code ec;
     fs::create_directories(targetExe.parent_path(), ec);
-    const fs::path backupExe = fs::path(targetExe.string() + ".prev");
-    if (fs::is_regular_file(targetExe, ec)) {
-        fs::copy_file(targetExe, backupExe, fs::copy_options::overwrite_existing, ec);
-    }
-
-    const fs::path tmpExe = fs::path(targetExe.string() + ".new");
-    if (!fs::copy_file(sourceExe, tmpExe, fs::copy_options::overwrite_existing, ec)) {
-        std::cerr << "Failed to copy new build: " << ec.message() << "\n";
-        SpawnApp(targetExe, workspace);
-        return 1;
-    }
-#if !defined(_WIN32)
-    fs::permissions(tmpExe, fs::perms::owner_all | fs::perms::group_read | fs::perms::group_exec | fs::perms::others_read | fs::perms::others_exec, ec);
-#endif
-    fs::rename(tmpExe, targetExe, ec);
-    if (ec) {
-        fs::copy_file(sourceExe, targetExe, fs::copy_options::overwrite_existing, ec);
-    }
-
-    // Keep python/ and assets/ in sync beside the executable.
     const fs::path srcDir = sourceExe.parent_path();
     const fs::path dstDir = targetExe.parent_path();
-    if (srcDir != dstDir) {
-        CopyDirIfExists(srcDir / "python", dstDir / "python");
-        CopyDirIfExists(srcDir / "assets", dstDir / "assets");
+
+    if (!SamePath(sourceExe, targetExe)) {
+        const fs::path backupExe = fs::path(targetExe.string() + ".prev");
+        if (fs::is_regular_file(targetExe, ec)) {
+            CopyFileWithRetry(targetExe, backupExe);
+        }
+
+        const fs::path tmpExe = fs::path(targetExe.string() + ".new");
+        if (!fs::copy_file(sourceExe, tmpExe, fs::copy_options::overwrite_existing, ec)) {
+            std::cerr << "Failed to copy new build: " << ec.message() << "\n";
+            SpawnApp(targetExe, workspace);
+            return 1;
+        }
+#if !defined(_WIN32)
+        fs::permissions(tmpExe, fs::perms::owner_all | fs::perms::group_read | fs::perms::group_exec | fs::perms::others_read | fs::perms::others_exec, ec);
+#endif
+        if (!ReplaceFileWithRetry(tmpExe, targetExe, ec)) {
+            CopyFileWithRetry(sourceExe, targetExe);
+            fs::remove(tmpExe, ec);
+        }
+
+        // Keep python/, assets/, marketplace/, and SDL3.dll (Windows) in sync beside the executable.
+        if (!SamePath(srcDir, dstDir)) {
+            CopyDirIfExists(srcDir / "python", dstDir / "python");
+            CopyDirIfExists(srcDir / "assets", dstDir / "assets");
+            CopyDirIfExists(srcDir / "marketplace", dstDir / "marketplace");
+#if defined(_WIN32)
+            CopyFileWithRetry(srcDir / "SDL3.dll", dstDir / "SDL3.dll");
+#endif
+        }
     }
 
     SpawnApp(targetExe, workspace);
