@@ -14,5 +14,24 @@
     "author": "KlebersonCollab",
     "description": "Explorador de arquivos com árvore, abas, breadcrumbs, indent guides, badges Git, visualizador de código e diff integrado.",
     "url": "https://raw.githubusercontent.com/KlebersonCollab/a-ui/master/marketplace/mods/file-browser_git-diff/file_browser_git_diff.py"
+  },
+  {
+    "id": "antigravity_quota",
+    "name": "Cota do Antigravity",
+    "version": "0.1.0",
+    "author": "KlebersonCollab",
+    "description": "Painel de cotas do Antigravity em português com serviço cron em segundo plano (atualização a cada 60s).",
+    "url": "https://raw.githubusercontent.com/KlebersonCollab/a-ui/master/marketplace/mods/antigravity_quota/antigravity_quota.py",
+    "services": [
+      {
+        "name": "antigravity-quota",
+        "scriptName": "antigravity_quota.py",
+        "url": "https://raw.githubusercontent.com/KlebersonCollab/a-ui/master/marketplace/mods/antigravity_quota/service_antigravity_quota.py",
+        "command": "python3",
+        "args": ["antigravity_quota.py"],
+        "intervalSeconds": 60.0,
+        "autoStart": true
+      }
+    ]
   }
 ]
