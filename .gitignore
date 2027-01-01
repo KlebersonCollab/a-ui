@@ -1,9 +1,31 @@
+# Build outputs & caches
 .zig-cache/
 zig-out/
+*.prev
+*.new
+*.o
+*.obj
+*.pdb
+
+# Vendored build artifacts
 thirdparty/sdl3-build/
 thirdparty/sdl3-install/
+
+# Runtime workspace data (keep project clean when pushing)
 workspace/layout.ini
 workspace/state.json
 workspace/screenshot.png
+workspace/chats/
+workspace/mods/
+workspace/services/
+workspace/providers.json
+
+# Python
 *.pyc
 __pycache__/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.swp
+*~
