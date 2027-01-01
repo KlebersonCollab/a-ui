@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <set>
 #include <stdexcept>
 #include <thread>
 
@@ -2686,7 +2687,7 @@ void App::DrawMarketplacePanel() {
         const float padX = 14.0f;
         const float padY = 14.0f;
 
-        // Draw real PNG icon if bundled in marketplace/icons/<id>.png, else colored monogram badge.
+        // Draw real PNG icon if bundled in marketplace/icons/<id>.png or cached from iconUrl, else colored monogram badge.
         const ImVec2 iconMin(cardMin.x + padX, cardMin.y + padY);
         const ImVec2 iconMax(iconMin.x + iconSz, iconMin.y + iconSz);
         int iconW = 0, iconH = 0;
@@ -2695,10 +2696,58 @@ void App::DrawMarketplacePanel() {
             std::error_code iec;
             const std::filesystem::path appIcon = m_options.appDir / "marketplace" / "icons" / (id + ".png");
             const std::filesystem::path cwdIcon = std::filesystem::path("marketplace") / "icons" / (id + ".png");
+            std::filesystem::path cacheIcon;
+#if defined(_WIN32)
+            if (const char* la = std::getenv("LOCALAPPDATA")) {
+                cacheIcon = std::filesystem::path(la) / "A-UI" / "marketplace-icons" / (id + ".png");
+            }
+#else
+            if (const char* h = std::getenv("HOME")) {
+                cacheIcon = std::filesystem::path(h) / ".cache" / "a-ui" / "marketplace-icons" / (id + ".png");
+            }
+#endif
             if (std::filesystem::is_regular_file(appIcon, iec)) {
                 iconTex = LoadGpuTexture(appIcon, iconW, iconH);
             } else if (std::filesystem::is_regular_file(cwdIcon, iec)) {
                 iconTex = LoadGpuTexture(cwdIcon, iconW, iconH);
+            } else if (!cacheIcon.empty() && std::filesystem::is_regular_file(cacheIcon, iec)) {
+                iconTex = LoadGpuTexture(cacheIcon, iconW, iconH);
+            } else {
+                const std::string iconUrl = item.value("iconUrl", "");
+                static std::set<std::string> s_iconFetchStarted;
+                if (!cacheIcon.empty() && !iconUrl.empty() && (iconUrl.starts_with("https://") || iconUrl.starts_with("http://")) &&
+                    !s_iconFetchStarted.contains(id)) {
+                    s_iconFetchStarted.insert(id);
+                    const std::filesystem::path bundledPy = FindPythonFile("python/runtime/python.exe");
+                    std::thread([iconUrl, cacheIcon, bundledPy]() {
+                        std::error_code dec;
+                        std::filesystem::create_directories(cacheIcon.parent_path(), dec);
+#if !defined(_WIN32)
+                        (void)bundledPy;
+                        const std::string cmd =
+                            "python3 - <<'PY'\n"
+                            "import urllib.request\n"
+                            "req = urllib.request.Request(" + Json(iconUrl).dump() + ", headers={'User-Agent': 'a-ui'})\n"
+                            "data = urllib.request.urlopen(req, timeout=15).read()\n"
+                            "open(" + Json(cacheIcon.string()).dump() + ", 'wb').write(data)\n"
+                            "PY\n";
+                        std::system(cmd.c_str());
+#else
+                        if (std::filesystem::is_regular_file(bundledPy, dec)) {
+                            const std::filesystem::path tmpPy = cacheIcon.parent_path() / "fetch_icon.py";
+                            {
+                                std::ofstream sc(tmpPy, std::ios::trunc);
+                                sc << "import urllib.request\n"
+                                   << "req = urllib.request.Request(" << Json(iconUrl).dump() << ", headers={'User-Agent': 'a-ui'})\n"
+                                   << "data = urllib.request.urlopen(req, timeout=15).read()\n"
+                                   << "open(" << Json(cacheIcon.string()).dump() << ", 'wb').write(data)\n";
+                            }
+                            DWORD rc = 1;
+                            RunHiddenProcessWindows("\"" + bundledPy.string() + "\" \"" + tmpPy.string() + "\"", nullptr, rc);
+                        }
+#endif
+                    }).detach();
+                }
             }
         }
         if (iconTex != 0) {
