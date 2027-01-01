@@ -51,14 +51,19 @@ jobs:
           rm -rf thirdparty/imgui
           git clone --depth 1 --branch docking https://github.com/ocornut/imgui.git thirdparty/imgui
 
-      - name: Fetch and build SDL3 (static)
+      - name: Fetch and build SDL3
         shell: bash
         run: |
           rm -rf thirdparty/SDL thirdparty/sdl3-build thirdparty/sdl3-install
           git clone --depth 1 --branch release-3.2.x https://github.com/libsdl-org/SDL.git thirdparty/SDL
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            SDL_FLAGS="-DSDL_SHARED=ON -DSDL_STATIC=OFF"
+          else
+            SDL_FLAGS="-DSDL_SHARED=OFF -DSDL_STATIC=ON"
+          fi
           cmake -S thirdparty/SDL -B thirdparty/sdl3-build \
             -DCMAKE_BUILD_TYPE=Release \
-            -DSDL_SHARED=OFF -DSDL_STATIC=ON \
+            $SDL_FLAGS \
             -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF \
             -DSDL_AUDIO=OFF -DSDL_JOYSTICK=OFF -DSDL_HAPTIC=OFF \
             -DSDL_SENSOR=OFF -DSDL_CAMERA=OFF -DSDL_POWER=OFF -DSDL_GPU=OFF \
@@ -66,17 +71,14 @@ jobs:
           cmake --build thirdparty/sdl3-build --config Release -j 4
           cmake --install thirdparty/sdl3-build --config Release
 
-      - name: Normalize Windows SDL3 static lib name
+      - name: Build A-UI & aui-update
+        run: zig build -Doptimize=ReleaseFast
+
+      - name: Copy SDL3.dll (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $libDir = "thirdparty/sdl3-install/lib"
-          if ((Test-Path "$libDir/SDL3-static.lib") -and -not (Test-Path "$libDir/SDL3.lib")) {
-            Copy-Item "$libDir/SDL3-static.lib" "$libDir/SDL3.lib"
-          }
-
-      - name: Build A-UI & aui-update
-        run: zig build -Doptimize=ReleaseFast
+          Copy-Item "thirdparty/sdl3-install/bin/SDL3.dll" "zig-out/bin/SDL3.dll" -Force
 
       - name: Bundle Python embeddable runtime (Windows)
         if: matrix.python_embed

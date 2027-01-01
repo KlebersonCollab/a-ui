@@ -94,6 +94,9 @@ pub fn build(b: *std.Build) void {
             module.linkFramework("CoreVideo", .{});
             module.linkFramework("CoreFoundation", .{});
             module.linkFramework("Carbon", .{});
+            module.linkFramework("Metal", .{});
+            module.linkFramework("QuartzCore", .{});
+            module.linkFramework("UniformTypeIdentifiers", .{});
         },
         else => @panic("A-UI targets Linux, Windows, and macOS"),
     }
