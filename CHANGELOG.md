@@ -2,6 +2,12 @@
 
 All notable changes to A-UI are documented here.
 
+## [v0.2.6] - 2027-01-01
+- feat(pack): add standalone runtime manifest support (`app.json` beside the executable for name, icon, workspace, window size, accent, githubRepo, showChat, showWorkbench, showMenuBar, enableAgent, offerRegister)
+- feat(pack): add `Workspace -> Build Standalone App...` UI modal and `workspace.build` OperationRegistry op with target OS selector (`current`, `linux-x64`, `windows-x64`, `macos-arm64`), cached GitHub Release runtime templates, smart filtering, and `.zip`/`.tar.gz` archiving
+- fix(pack): resolve `options.workspace` with `weakly_canonical` on startup so `aui .` never emits an empty tar member name
+- fix(layout): add `ModHost::PanelWindowIds()` and auto-dock mod panels full-screen with `AutoHideTabBar` in standalone app-only mode (`showChat: false && showWorkbench: false`)
+
 ## [v0.2.5] - 2027-01-01
 - feat(update): implement full Windows self-update support (detached `CreateProcessA` updater launch, hidden download/extract via bundled Python or PowerShell, and `CheckForRemoteUpdateAsync` on Windows)
 - fix(update): harden `aui-update` with `MoveFileExW` retry, restart-only path detection, and syncing of `marketplace/` and `SDL3.dll` (Windows)
