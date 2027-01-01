@@ -55,7 +55,7 @@ public:
     /// Polls `workspace/mods/*.py` for changes every 0.5s and hot-reloads modified mods.
     void Tick();
     /// Draws every active mod panel directly on the GPU via Dear ImGui.
-    void DrawPanels();
+    void DrawPanels(bool frameless = false);
     /// Lists all mod panels (title + open flag) for the Panels menu so none can ever be lost.
     std::vector<std::pair<std::string, bool*>> PanelToggles();
     /// Lists the exact ImGui window IDs (`title###mod_<name>_<title>`) for DockBuilder.

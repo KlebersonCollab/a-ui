@@ -194,6 +194,13 @@ int main(int argc, char** argv) {
     }
 
     aui::ApplyTheme(app.Theme());
+    app.SetWindowControls({
+        [window]() { window->Minimize(); },
+        [window]() { window->ToggleMaximize(); },
+        [window]() { window->RequestClose(); },
+        [window]() { return window->IsMaximized(); },
+        [window](float h, float l, float r, float c0, float c1) { window->SetTitleBarDrag(h, l, r, c0, c1); },
+    });
 
     while (window->PollEvents() && !app.IsRestartRequested()) {
         window->BeginFrame();

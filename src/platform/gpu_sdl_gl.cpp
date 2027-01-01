@@ -54,7 +54,7 @@ public:
         m_scale = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
         if (m_scale <= 0.0f) m_scale = 1.0f;
 
-        const SDL_WindowFlags flags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+        const SDL_WindowFlags flags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_BORDERLESS;
         m_window = SDL_CreateWindow(
             config.title.c_str(),
             static_cast<int>(static_cast<float>(config.width) * m_scale),
@@ -65,6 +65,7 @@ public:
             SDL_Quit();
             return false;
         }
+        SDL_SetWindowHitTest(m_window, HitTestCallback, this);
 
         // Set OS window icon using executable-relative path (works from any cwd)
         {
@@ -125,6 +126,7 @@ public:
     }
 
     bool PollEvents() override {
+        if (m_quitRequested) return false;
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
             ImGui_ImplSDL3_ProcessEvent(&event);
@@ -133,7 +135,7 @@ public:
                 return false;
             }
         }
-        return true;
+        return !m_quitRequested;
     }
 
     void BeginFrame() override {
@@ -174,12 +176,74 @@ public:
     const char* BackendName() const override { return "SDL3 + OpenGL 3 (GPU)"; }
     float DisplayScale() const override { return m_scale; }
 
+    void Minimize() override {
+        if (m_window) SDL_MinimizeWindow(m_window);
+    }
+    void ToggleMaximize() override {
+        if (!m_window) return;
+        if (IsMaximized()) SDL_RestoreWindow(m_window);
+        else SDL_MaximizeWindow(m_window);
+    }
+    void RequestClose() override {
+        m_quitRequested = true;
+    }
+    bool IsMaximized() const override {
+        if (!m_window) return false;
+        return (SDL_GetWindowFlags(m_window) & SDL_WINDOW_MAXIMIZED) != 0;
+    }
+    void SetTitleBarDrag(float height, float leftKeepOut, float rightKeepOut, float centerX0, float centerX1) override {
+        m_dragHeight = height;
+        m_dragLeftKeepOut = leftKeepOut;
+        m_dragRightKeepOut = rightKeepOut;
+        m_dragCenterX0 = centerX0;
+        m_dragCenterX1 = centerX1;
+    }
+
 private:
+    static SDL_HitTestResult SDLCALL HitTestCallback(SDL_Window* win, const SDL_Point* pt, void* data) {
+        auto* self = static_cast<SdlOpenGlWindow*>(data);
+        int w = 0, h = 0;
+        SDL_GetWindowSize(win, &w, &h);
+        const bool maximized = (SDL_GetWindowFlags(win) & SDL_WINDOW_MAXIMIZED) != 0;
+        if (!maximized) {
+            constexpr int b = 6;
+            const bool left = pt->x < b;
+            const bool right = pt->x >= w - b;
+            const bool top = pt->y < b;
+            const bool bottom = pt->y >= h - b;
+            if (top && left) return SDL_HITTEST_RESIZE_TOPLEFT;
+            if (top && right) return SDL_HITTEST_RESIZE_TOPRIGHT;
+            if (bottom && left) return SDL_HITTEST_RESIZE_BOTTOMLEFT;
+            if (bottom && right) return SDL_HITTEST_RESIZE_BOTTOMRIGHT;
+            if (left) return SDL_HITTEST_RESIZE_LEFT;
+            if (right) return SDL_HITTEST_RESIZE_RIGHT;
+            if (top) return SDL_HITTEST_RESIZE_TOP;
+            if (bottom) return SDL_HITTEST_RESIZE_BOTTOM;
+        }
+        const float px = static_cast<float>(pt->x);
+        const float py = static_cast<float>(pt->y);
+        if (self->m_dragHeight > 0.0f && py >= 0.0f && py < self->m_dragHeight) {
+            const bool inLeft = (px < self->m_dragLeftKeepOut);
+            const bool inRight = (px > static_cast<float>(w) - self->m_dragRightKeepOut);
+            const bool inCenter = (self->m_dragCenterX1 > self->m_dragCenterX0 && px >= self->m_dragCenterX0 && px <= self->m_dragCenterX1);
+            if (!inLeft && !inRight && !inCenter) {
+                return SDL_HITTEST_DRAGGABLE;
+            }
+        }
+        return SDL_HITTEST_NORMAL;
+    }
+
     SDL_Window* m_window = nullptr;
     SDL_GLContext m_glContext = nullptr;
     std::string m_iniPath;
     float m_scale = 1.0f;
+    float m_dragHeight = 0.0f;
+    float m_dragLeftKeepOut = 0.0f;
+    float m_dragRightKeepOut = 0.0f;
+    float m_dragCenterX0 = 0.0f;
+    float m_dragCenterX1 = 0.0f;
     bool m_open = false;
+    bool m_quitRequested = false;
 };
 
 } // namespace

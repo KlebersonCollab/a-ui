@@ -217,6 +217,8 @@ AppManifest LoadAppManifest(const std::filesystem::path& appDir) {
         if (j.contains("showChat") && j["showChat"].is_boolean()) m.showChat = j["showChat"].get<bool>();
         if (j.contains("showWorkbench") && j["showWorkbench"].is_boolean()) m.showWorkbench = j["showWorkbench"].get<bool>();
         if (j.contains("showMenuBar") && j["showMenuBar"].is_boolean()) m.showMenuBar = j["showMenuBar"].get<bool>();
+        if (j.contains("showSidebar") && j["showSidebar"].is_boolean()) m.showSidebar = j["showSidebar"].get<bool>();
+        else if (!m.showWorkbench) m.showSidebar = false;
         if (j.contains("enableAgent") && j["enableAgent"].is_boolean()) m.enableAgent = j["enableAgent"].get<bool>();
         if (j.contains("offerRegister") && j["offerRegister"].is_boolean()) m.offerRegister = j["offerRegister"].get<bool>();
     } catch (...) {
@@ -531,6 +533,8 @@ void App::LoadState() {
             m_showServices = p.value("services", m_showServices);
             m_showMods = p.value("mods", m_showMods);
             m_showTerminal = p.value("terminal", m_showTerminal);
+            m_sidebarOpen = p.value("sidebarOpen", m_sidebarOpen);
+            m_sidebarTab = p.value("sidebarTab", m_sidebarTab);
         }
         if (s.contains("modPanels") && s["modPanels"].is_object()) {
             m_mods.SetPanelStates(s["modPanels"]);
@@ -586,6 +590,8 @@ void App::SaveState() const {
             {"services", m_showServices},
             {"mods", m_showMods},
             {"terminal", m_showTerminal},
+            {"sidebarOpen", m_sidebarOpen},
+            {"sidebarTab", m_sidebarTab},
         }},
         {"modPanels", m_mods.GetPanelStates()},
         {"modSettings", m_mods.GetModSettings()},
@@ -1158,6 +1164,7 @@ void App::RegisterCoreOperations() {
                     {"showChat", app.Options().manifest.showChat},
                     {"showWorkbench", app.Options().manifest.showWorkbench},
                     {"showMenuBar", app.Options().manifest.showMenuBar},
+                    {"showSidebar", app.Options().manifest.showSidebar},
                     {"enableAgent", app.Options().manifest.enableAgent},
                 }},
             };
@@ -1439,6 +1446,7 @@ void App::RegisterCoreOperations() {
                 {"showChat", {{"type", "boolean"}}},
                 {"showWorkbench", {{"type", "boolean"}}},
                 {"showMenuBar", {{"type", "boolean"}}},
+                {"showSidebar", {{"type", "boolean"}}},
                 {"enableAgent", {{"type", "boolean"}}},
                 {"includeData", {{"type", "boolean"}}},
                 {"createArchive", {{"type", "boolean"}}},
@@ -1470,6 +1478,7 @@ void App::RegisterCoreOperations() {
                 params.value("showChat", false),
                 params.value("showWorkbench", false),
                 params.value("showMenuBar", true),
+                params.value("showSidebar", false),
                 params.value("enableAgent", false),
                 params.value("includeData", false),
                 params.value("createArchive", true));
@@ -2422,6 +2431,10 @@ void App::Draw(const char* gpuBackend) {
         if (m_showTerminal && (!m_terminal || !m_terminal->IsRunning())) StartTerminalShell();
         SaveState();
     }
+    if (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_B, false)) {
+        m_sidebarOpen = !m_sidebarOpen;
+        SaveState();
+    }
     DrawDockspace(gpuBackend);
     if (m_options.manifest.showChat) DrawChatPanel(gpuBackend);
     const bool prevReg = m_showRegistry;
@@ -2434,7 +2447,8 @@ void App::Draw(const char* gpuBackend) {
     if (m_showSettings) DrawSettingsPanel();
     if (m_showTerminal) DrawTerminalPanel();
     if (m_showMarketplace) DrawMarketplacePanel();
-    m_mods.DrawPanels();
+    const bool standaloneAppOnly = m_options.manifest.loaded && !m_options.manifest.showChat && !m_options.manifest.showWorkbench;
+    m_mods.DrawPanels(standaloneAppOnly);
     if (m_showPalette) DrawCommandPalette();
     if (m_showBuildModal) DrawBuildAppModal();
     if (m_showExportMarketModal) DrawExportMarketModal();
@@ -3154,6 +3168,7 @@ Json App::BuildStandaloneApp(const std::string& appName,
                              bool showChat,
                              bool showWorkbench,
                              bool showMenuBar,
+                             bool showSidebar,
                              bool enableAgent,
                              bool includeData,
                              bool createArchive) {
@@ -3249,6 +3264,7 @@ Json App::BuildStandaloneApp(const std::string& appName,
         {"showChat", showChat},
         {"showWorkbench", showWorkbench},
         {"showMenuBar", showMenuBar},
+        {"showSidebar", showSidebar},
         {"enableAgent", enableAgent},
         {"offerRegister", false},
     };
@@ -3346,6 +3362,7 @@ void App::DrawBuildAppModal() {
         ImGui::Checkbox("Show Chat panel", &m_buildShowChat);
         ImGui::Checkbox("Show Workbench panels (Registry / Services / Mods)", &m_buildShowWorkbench);
         ImGui::Checkbox("Show top Menu Bar", &m_buildShowMenuBar);
+        ImGui::Checkbox("Show Sidebar / Activity Bar", &m_buildShowSidebar);
         ImGui::Checkbox("Enable ACP Agent on startup", &m_buildEnableAgent);
         ImGui::Checkbox("Include data/ folder (personal DB & cache)", &m_buildIncludeData);
         ImGui::Checkbox("Create distribution archive (.zip for Windows, .tar.gz for Unix)", &m_buildArchive);
@@ -3373,6 +3390,7 @@ void App::DrawBuildAppModal() {
                 m_buildShowChat,
                 m_buildShowWorkbench,
                 m_buildShowMenuBar,
+                m_buildShowSidebar,
                 m_buildEnableAgent,
                 m_buildIncludeData,
                 m_buildArchive);
@@ -3852,19 +3870,32 @@ void App::DrawDockspace(const char*) {
     ImGui::Begin("AUI_DockHost", nullptr, flags);
     ImGui::PopStyleVar(3);
 
-    if (m_options.manifest.showMenuBar && ImGui::BeginMenuBar()) {
-        ImGui::TextColored(ImVec4(m_theme.accent[0], m_theme.accent[1], m_theme.accent[2], 1.0f), "%s", m_options.manifest.name.c_str());
-        ImGui::Separator();
-        if (ImGui::BeginMenu("Panels")) {
-            if (ImGui::MenuItem("Operation Registry", nullptr, &m_showRegistry)) SaveState();
-            if (ImGui::MenuItem("Services", nullptr, &m_showServices)) SaveState();
-            if (ImGui::MenuItem("Mods (Python)", nullptr, &m_showMods)) SaveState();
-            if (ImGui::MenuItem("Terminal (Ctrl+`)", nullptr, &m_showTerminal)) {
-                if (m_showTerminal && (!m_terminal || !m_terminal->IsRunning())) StartTerminalShell();
+    float actualMenuBarH = 0.0f;
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(9.0f, 7.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6.0f, 6.0f));
+    ImGui::PushStyleColor(ImGuiCol_MenuBarBg, ImVec4(0.078f, 0.082f, 0.094f, 1.0f));
+    const bool menuBarOpen = m_options.manifest.showMenuBar && ImGui::BeginMenuBar();
+    if (menuBarOpen) {
+        const ImVec2 mbPos = ImGui::GetWindowPos();
+        const float mbW = ImGui::GetWindowWidth();
+        const float mbH = ImGui::GetFrameHeight();
+        actualMenuBarH = mbH;
+        ImDrawList* mbDl = ImGui::GetWindowDrawList();
+        const ImU32 accentU32 = ImGui::ColorConvertFloat4ToU32(
+            ImVec4(m_theme.accent[0], m_theme.accent[1], m_theme.accent[2], 1.0f));
+        mbDl->AddCircleFilled(ImVec2(mbPos.x + 14.0f, mbPos.y + mbH * 0.5f), 4.0f, accentU32);
+        mbDl->AddLine(ImVec2(mbPos.x, mbPos.y + mbH - 0.5f), ImVec2(mbPos.x + mbW, mbPos.y + mbH - 0.5f), IM_COL32(43, 45, 50, 255), 1.0f);
+        ImGui::Dummy(ImVec2(14.0f, 0.0f));
+        const UiFonts& mbFonts = GetFonts();
+        if (mbFonts.bold) ImGui::PushFont(mbFonts.bold);
+        ImGui::TextColored(ImVec4(0.92f, 0.94f, 0.97f, 1.0f), "%s", m_options.manifest.name.c_str());
+        if (mbFonts.bold) ImGui::PopFont();
+        ImGui::Dummy(ImVec2(6.0f, 0.0f));
+        const bool standaloneCleanTitle = m_options.manifest.loaded && !m_options.manifest.showWorkbench;
+        if (!standaloneCleanTitle && ImGui::BeginMenu("View")) {
+            if (ImGui::MenuItem("Sidebar (Ctrl+B)", nullptr, &m_sidebarOpen)) {
                 SaveState();
             }
-            ImGui::MenuItem("Marketplace", nullptr, &m_showMarketplace);
-            ImGui::MenuItem("Settings (Ctrl+,)", nullptr, &m_showSettings);
             const auto modPanels = m_mods.PanelToggles();
             if (!modPanels.empty()) {
                 ImGui::Separator();
@@ -3877,9 +3908,7 @@ void App::DrawDockspace(const char*) {
             }
             ImGui::Separator();
             if (ImGui::MenuItem("Reset Layout")) {
-                m_showRegistry = true;
-                m_showServices = true;
-                m_showMods = true;
+                m_sidebarOpen = true;
                 for (const auto& [title, openFlag] : modPanels) {
                     *openFlag = true;
                     m_mods.SetPanelStates({{title, true}});
@@ -3891,76 +3920,7 @@ void App::DrawDockspace(const char*) {
             }
             ImGui::EndMenu();
         }
-        if (ImGui::BeginMenu("Provider")) {
-            auto pick = [&](const char* label, const char* id) {
-                if (ImGui::MenuItem(label, nullptr, m_activeProvider == id)) {
-                    m_activeProvider = id;
-                    m_savedMode.clear();
-                    SaveState();
-                    ConnectActiveProvider();
-                }
-            };
-            pick("Antigravity (ACP)", "antigravity");
-            pick("Kimi (ACP)", "kimi");
-            pick("OpenCode (ACP)", "opencode");
-            pick("Gemini (ACP)", "gemini");
-            if (!m_customProviders.empty()) {
-                ImGui::Separator();
-                for (const ProviderConfig& custom : m_customProviders) {
-                    pick(custom.name.c_str(), custom.id.c_str());
-                }
-            }
-        if (ImGui::MenuItem("Detect CLIs")) {
-            const Json res = m_registry.Call(*this, "providers.detect", Json::object());
-            m_messages.push_back({"system", "Detected CLIs:\n" + res.dump(2)});
-            m_scrollToBottom = true;
-        }
-        ImGui::EndMenu();
-        }
-        if (ImGui::BeginMenu("Model")) {
-            if (m_agent && !m_agent->AvailableModels().empty()) {
-                for (const auto& model : m_agent->AvailableModels()) {
-                    const bool selected = m_agent->CurrentModel() == model.id;
-                    if (ImGui::MenuItem(model.name.c_str(), nullptr, selected)) {
-                        m_savedModel = model.id;
-                        m_agent->SetModel(model.id);
-                        SaveState();
-                    }
-                }
-            } else {
-                ImGui::TextDisabled("No models reported");
-            }
-            ImGui::EndMenu();
-        }
-        if (ImGui::BeginMenu("Chat")) {
-            if (ImGui::MenuItem("New Chat")) {
-                NewChat();
-            }
-            if (ImGui::MenuItem("Command Palette (Ctrl+K)")) {
-                m_showPalette = true;
-                m_paletteFilter.clear();
-            }
-            const Json chats = ListChats();
-            if (!chats.empty()) {
-                ImGui::Separator();
-                for (const Json& c : chats) {
-                    const std::string cid = c.value("id", "");
-                    const std::string title = c.value("title", cid);
-                    if (ImGui::BeginMenu(title.c_str())) {
-                        if (ImGui::MenuItem("Open", nullptr, cid == m_activeChatId)) {
-                            LoadChat(cid);
-                        }
-                        if (ImGui::MenuItem("Delete chat & media")) {
-                            std::string err;
-                            if (!DeleteChat(cid, err)) m_messages.push_back({"error", err});
-                        }
-                        ImGui::EndMenu();
-                    }
-                }
-            }
-            ImGui::EndMenu();
-        }
-        if (ImGui::BeginMenu("Workspace")) {
+        if (!standaloneCleanTitle && ImGui::BeginMenu("Workspace")) {
             if (ImGui::MenuItem("New App / Mod...")) {
                 m_newAppStatus.clear();
                 m_showNewAppModal = true;
@@ -4081,63 +4041,138 @@ void App::DrawDockspace(const char*) {
             }
             ImGui::EndMenu();
         }
-        if (ImGui::BeginMenu("Mode")) {
-            const bool isBypass = m_agent && m_agent->BypassPermissions();
-            if (m_agent) {
-                for (const auto& mode : m_agent->AvailableModes()) {
-                    const bool selected = !isBypass && m_agent->CurrentMode() == mode.id;
-                    if (ImGui::MenuItem(mode.name.c_str(), nullptr, selected)) {
-                        m_savedMode = mode.id;
-                        m_savedBypass = false;
-                        m_agent->SetMode(mode.id);
-                        SaveState();
-                    }
-                    if (!mode.description.empty() && ImGui::IsItemHovered()) {
-                        ImGui::SetTooltip("%s", mode.description.c_str());
-                    }
-                }
-                if (!m_agent->AvailableModes().empty()) ImGui::Separator();
-                if (ImGui::MenuItem("Bypass permissions (auto-allow)", nullptr, isBypass)) {
-                    m_savedBypass = !isBypass;
-                    m_agent->SetBypassPermissions(m_savedBypass);
-                    SaveState();
-                    m_messages.push_back({"system", m_savedBypass ? "Bypass permissions enabled (auto-allowing tools)." : "Bypass permissions disabled (asking before tools)."});
-                    m_scrollToBottom = true;
-                }
-            } else {
-                ImGui::TextDisabled("Not connected");
+        // Centered VS Code-style Command Center pill (Ctrl+K)
+        const float mbCurX = ImGui::GetCursorPosX();
+        const float pillW = std::min(340.0f, mbW * 0.28f);
+        const float pillX = (mbW - pillW) * 0.5f;
+        float centerX0 = 0.0f;
+        float centerX1 = 0.0f;
+        if (!standaloneCleanTitle && mbW > 860.0f && pillX > mbCurX + 16.0f) {
+            ImGui::SetCursorPosX(pillX);
+            const ImVec2 pillPos = ImGui::GetCursorScreenPos();
+            const float pillH = ImGui::GetFrameHeight() - 8.0f;
+            const ImVec2 p0(pillPos.x, pillPos.y + 4.0f);
+            const ImVec2 p1(pillPos.x + pillW, pillPos.y + 4.0f + pillH);
+            centerX0 = p0.x - mbPos.x;
+            centerX1 = p1.x - mbPos.x;
+            ImGui::SetCursorScreenPos(p0);
+            ImGui::InvisibleButton("##cmd_center_pill", ImVec2(pillW, pillH));
+            const bool pillHov = ImGui::IsItemHovered();
+            if (ImGui::IsItemClicked()) {
+                m_showPalette = true;
+                m_paletteFilter.clear();
             }
-            ImGui::EndMenu();
+            mbDl->AddRectFilled(p0, p1, pillHov ? IM_COL32(42, 45, 52, 255) : IM_COL32(31, 33, 39, 255), 5.0f);
+            mbDl->AddRect(p0, p1, pillHov ? IM_COL32(82, 88, 102, 255) : IM_COL32(52, 55, 63, 255), 5.0f, 0, 1.0f);
+            const std::string label = "Search or run command...  (Ctrl+K)";
+            const ImVec2 lsz = ImGui::CalcTextSize(label.c_str());
+            mbDl->AddText(ImVec2(p0.x + (pillW - lsz.x) * 0.5f, p0.y + (pillH - lsz.y) * 0.5f),
+                          pillHov ? IM_COL32(226, 232, 240, 255) : IM_COL32(148, 155, 168, 255),
+                          label.c_str());
         }
+
+        // Right-aligned action badges + custom borderless window controls (Minimize, Maximize, Close)
+        const bool hasWinBtns = static_cast<bool>(m_winControls.close);
+        const float winBtnsW = hasWinBtns ? (42.0f * 3.0f) : 0.0f;
+        float badgesW = 0.0f;
+        if (m_options.safeMode) badgesW += 82.0f;
+        if (m_updateAvailable) badgesW += 132.0f;
+        if (!m_remoteUpdateTag.empty() && !m_remoteUpdateUrl.empty()) badgesW += 136.0f;
+        const float rightUsed = winBtnsW + badgesW + (badgesW > 0.0f ? 8.0f : 0.0f);
+
+        if (badgesW > 0.0f && mbW - rightUsed > ImGui::GetCursorPosX()) {
+            ImGui::SetCursorPosX(mbW - rightUsed);
+        }
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(8.0f, 2.0f));
         if (!m_remoteUpdateTag.empty() && !m_remoteUpdateUrl.empty()) {
-            ImGui::Separator();
             ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.18f, 0.65f, 0.38f, 0.90f));
-            if (ImGui::SmallButton(("Upgrade to " + m_remoteUpdateTag).c_str())) {
+            if (ImGui::SmallButton(("Upgrade " + m_remoteUpdateTag).c_str())) {
                 InstallRemoteUpdate();
             }
             ImGui::PopStyleColor();
+            ImGui::SameLine(0.0f, 6.0f);
         }
         if (m_updateAvailable) {
-            ImGui::Separator();
             ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(m_theme.accent[0], m_theme.accent[1], m_theme.accent[2], 0.90f));
             if (ImGui::SmallButton("Restart to update")) {
                 TriggerRestartToUpdate();
             }
             ImGui::PopStyleColor();
+            ImGui::SameLine(0.0f, 6.0f);
         }
         if (m_options.safeMode) {
-            ImGui::Separator();
             ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.25f, 1.0f), "SAFE MODE");
         }
+        ImGui::PopStyleVar(2);
+
+        if (hasWinBtns) {
+            const float bxStart = mbPos.x + mbW - winBtnsW;
+            auto winCtrlBtn = [&](const char* id, float bx, int kind) {
+                ImGui::SetCursorScreenPos(ImVec2(bx, mbPos.y));
+                ImGui::InvisibleButton(id, ImVec2(42.0f, mbH));
+                const bool hov = ImGui::IsItemHovered();
+                const bool clk = ImGui::IsItemClicked();
+                if (hov) {
+                    const ImU32 bg = (kind == 2) ? IM_COL32(215, 38, 52, 235) : IM_COL32(255, 255, 255, 22);
+                    mbDl->AddRectFilled(ImVec2(bx, mbPos.y), ImVec2(bx + 42.0f, mbPos.y + mbH - 1.0f), bg);
+                }
+                const ImU32 fg = hov ? IM_COL32(255, 255, 255, 255) : IM_COL32(180, 186, 198, 255);
+                const ImVec2 c(bx + 21.0f, mbPos.y + mbH * 0.5f);
+                if (kind == 0) {
+                    mbDl->AddLine(ImVec2(c.x - 5.0f, c.y + 0.5f), ImVec2(c.x + 5.0f, c.y + 0.5f), fg, 1.3f);
+                } else if (kind == 1) {
+                    const bool maxd = m_winControls.isMaximized && m_winControls.isMaximized();
+                    if (maxd) {
+                        mbDl->AddRect(ImVec2(c.x - 3.5f, c.y - 5.0f), ImVec2(c.x + 5.0f, c.y + 3.0f), fg, 0.0f, 0, 1.2f);
+                        mbDl->AddRectFilled(ImVec2(c.x - 5.5f, c.y - 2.5f), ImVec2(c.x + 3.0f, c.y + 5.5f), IM_COL32(20, 21, 24, 255));
+                        mbDl->AddRect(ImVec2(c.x - 5.5f, c.y - 2.5f), ImVec2(c.x + 3.0f, c.y + 5.5f), fg, 0.0f, 0, 1.2f);
+                    } else {
+                        mbDl->AddRect(ImVec2(c.x - 4.5f, c.y - 4.5f), ImVec2(c.x + 4.5f, c.y + 4.5f), fg, 0.0f, 0, 1.2f);
+                    }
+                } else {
+                    mbDl->AddLine(ImVec2(c.x - 4.5f, c.y - 4.5f), ImVec2(c.x + 4.5f, c.y + 4.5f), fg, 1.3f);
+                    mbDl->AddLine(ImVec2(c.x + 4.5f, c.y - 4.5f), ImVec2(c.x - 4.5f, c.y + 4.5f), fg, 1.3f);
+                }
+                return clk;
+            };
+            if (winCtrlBtn("##win_min", bxStart, 0) && m_winControls.minimize) m_winControls.minimize();
+            if (winCtrlBtn("##win_max", bxStart + 42.0f, 1) && m_winControls.toggleMaximize) m_winControls.toggleMaximize();
+            if (winCtrlBtn("##win_close", bxStart + 84.0f, 2) && m_winControls.close) m_winControls.close();
+        }
+        if (m_winControls.setDrag) {
+            m_winControls.setDrag(mbH, mbCurX + 8.0f, rightUsed + 8.0f, centerX0, centerX1);
+        }
         ImGui::EndMenuBar();
+    } else if (m_winControls.setDrag) {
+        m_winControls.setDrag(12.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    }
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(2);
+
+    const bool showVsCodeShell = !(m_options.manifest.loaded && !m_options.manifest.showSidebar);
+    const float menuBarH = actualMenuBarH;
+    const float statusBarH = showVsCodeShell ? 24.0f : 0.0f;
+    const float activityW = showVsCodeShell ? 46.0f : 0.0f;
+    const float sidebarW = (showVsCodeShell && m_sidebarOpen) ? 248.0f : 0.0f;
+    const float bodyY = viewport->WorkPos.y + menuBarH;
+    const float bodyH = std::max(0.0f, viewport->WorkSize.y - menuBarH - statusBarH);
+
+    if (showVsCodeShell) {
+        DrawActivityBar(bodyY, bodyH);
+        if (m_sidebarOpen) {
+            DrawSidebar(viewport->WorkPos.x + activityW, bodyY, sidebarW, bodyH);
+        }
+        DrawStatusBar(viewport->WorkPos.y + viewport->WorkSize.y - statusBarH, viewport->WorkSize.x, statusBarH);
     }
 
+    ImGui::SetCursorScreenPos(ImVec2(viewport->WorkPos.x + activityW + sidebarW, bodyY));
     const ImGuiID dockId = ImGui::GetID("AUI_MainDockspace");
     const bool standaloneAppOnly = m_options.manifest.loaded && !m_options.manifest.showChat && !m_options.manifest.showWorkbench;
     const ImGuiDockNodeFlags dockFlags = standaloneAppOnly
         ? ImGuiDockNodeFlags_AutoHideTabBar
         : ImGuiDockNodeFlags_None;
-    ImGui::DockSpace(dockId, ImVec2(0.0f, 0.0f), dockFlags);
+    ImGui::DockSpace(dockId, ImVec2(std::max(0.0f, viewport->WorkSize.x - activityW - sidebarW), bodyH), dockFlags);
 
     if (m_firstLayout) {
         std::error_code ec;
@@ -4160,7 +4195,7 @@ void App::DrawDockspace(const char*) {
             m_firstLayout = false;
             ImGui::DockBuilderRemoveNode(dockId);
             ImGui::DockBuilderAddNode(dockId, ImGuiDockNodeFlags_DockSpace);
-            ImGui::DockBuilderSetNodeSize(dockId, viewport->WorkSize);
+            ImGui::DockBuilderSetNodeSize(dockId, ImVec2(std::max(100.0f, viewport->WorkSize.x - activityW - sidebarW), std::max(100.0f, bodyH)));
 
             ImGuiID leftId = 0;
             ImGuiID rightId = 0;
@@ -4177,6 +4212,253 @@ void App::DrawDockspace(const char*) {
     }
 
     ImGui::End();
+}
+
+void App::DrawActivityBar(float topY, float height) {
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    const float w = 46.0f;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 p0(vp->WorkPos.x, topY);
+    const ImVec2 p1(p0.x + w, topY + height);
+    dl->AddRectFilled(p0, p1, IM_COL32(20, 21, 24, 255));
+    dl->AddLine(ImVec2(p1.x, p0.y), ImVec2(p1.x, p1.y), IM_COL32(43, 45, 50, 255), 1.0f);
+
+    const ImU32 accentU32 = ImGui::ColorConvertFloat4ToU32(
+        ImVec4(m_theme.accent[0], m_theme.accent[1], m_theme.accent[2], 1.0f));
+    const ImU32 dimU32 = IM_COL32(142, 148, 160, 255);
+    const ImU32 activeU32 = IM_COL32(236, 240, 248, 255);
+
+    auto iconButton = [&](const char* id, const char* tooltip, float y, bool isActive, int kind) -> bool {
+        ImGui::SetCursorScreenPos(ImVec2(p0.x, y));
+        ImGui::InvisibleButton(id, ImVec2(w, 42.0f));
+        const bool hovered = ImGui::IsItemHovered();
+        const bool clicked = ImGui::IsItemClicked();
+        if (hovered && !isActive) {
+            dl->AddRectFilled(ImVec2(p0.x, y), ImVec2(p1.x, y + 42.0f), IM_COL32(255, 255, 255, 14));
+        }
+        if (isActive) {
+            dl->AddRectFilled(ImVec2(p0.x, y + 6.0f), ImVec2(p0.x + 2.5f, y + 36.0f), accentU32);
+        }
+        const ImU32 col = (isActive || hovered) ? activeU32 : dimU32;
+        const ImVec2 c(p0.x + w * 0.5f, y + 21.0f);
+        if (kind == 0) {
+            // Chats bubble
+            dl->AddRect(ImVec2(c.x - 9, c.y - 7), ImVec2(c.x + 9, c.y + 5), col, 3.0f, 0, 1.6f);
+            dl->AddLine(ImVec2(c.x - 4, c.y + 5), ImVec2(c.x - 7, c.y + 9), col, 1.6f);
+            dl->AddLine(ImVec2(c.x - 7, c.y + 9), ImVec2(c.x - 1, c.y + 5), col, 1.6f);
+        } else if (kind == 1) {
+            // Mods blocks
+            dl->AddRect(ImVec2(c.x - 8, c.y - 8), ImVec2(c.x - 1, c.y - 1), col, 1.5f, 0, 1.5f);
+            dl->AddRect(ImVec2(c.x + 1, c.y - 8), ImVec2(c.x + 8, c.y - 1), col, 1.5f, 0, 1.5f);
+            dl->AddRect(ImVec2(c.x - 8, c.y + 1), ImVec2(c.x - 1, c.y + 8), col, 1.5f, 0, 1.5f);
+            dl->AddRectFilled(ImVec2(c.x + 1, c.y + 1), ImVec2(c.x + 8, c.y + 8), col, 1.5f);
+        } else if (kind == 2) {
+            // Services stack
+            dl->AddRect(ImVec2(c.x - 9, c.y - 8), ImVec2(c.x + 9, c.y - 2), col, 2.0f, 0, 1.5f);
+            dl->AddRect(ImVec2(c.x - 9, c.y + 2), ImVec2(c.x + 9, c.y + 8), col, 2.0f, 0, 1.5f);
+            dl->AddCircleFilled(ImVec2(c.x + 5, c.y - 5), 1.5f, col);
+            dl->AddCircleFilled(ImVec2(c.x + 5, c.y + 5), 1.5f, col);
+        } else if (kind == 3) {
+            // Registry lines
+            dl->AddLine(ImVec2(c.x - 8, c.y - 6), ImVec2(c.x + 8, c.y - 6), col, 1.7f);
+            dl->AddLine(ImVec2(c.x - 8, c.y), ImVec2(c.x + 8, c.y), col, 1.7f);
+            dl->AddLine(ImVec2(c.x - 8, c.y + 6), ImVec2(c.x + 4, c.y + 6), col, 1.7f);
+        } else if (kind == 4) {
+            // Marketplace bag
+            dl->AddRect(ImVec2(c.x - 8, c.y - 4), ImVec2(c.x + 8, c.y + 9), col, 2.0f, 0, 1.5f);
+            dl->AddBezierCubic(ImVec2(c.x - 4, c.y - 4), ImVec2(c.x - 4, c.y - 10), ImVec2(c.x + 4, c.y - 10), ImVec2(c.x + 4, c.y - 4), col, 1.5f);
+        } else if (kind == 5) {
+            // Terminal >_
+            dl->AddLine(ImVec2(c.x - 7, c.y - 5), ImVec2(c.x - 1, c.y), col, 1.7f);
+            dl->AddLine(ImVec2(c.x - 1, c.y), ImVec2(c.x - 7, c.y + 5), col, 1.7f);
+            dl->AddLine(ImVec2(c.x + 1, c.y + 5), ImVec2(c.x + 7, c.y + 5), col, 1.7f);
+        } else if (kind == 6) {
+            // Settings gear
+            dl->AddCircle(c, 4.5f, col, 16, 1.7f);
+            dl->AddCircle(c, 8.2f, col, 8, 1.4f);
+        }
+        if (hovered) ImGui::SetTooltip("%s", tooltip);
+        return clicked;
+    };
+
+    float y = topY + 6.0f;
+    auto tabClick = [&](int tab) {
+        if (m_sidebarOpen && m_sidebarTab == tab) m_sidebarOpen = false;
+        else { m_sidebarTab = tab; m_sidebarOpen = true; }
+        SaveState();
+    };
+    if (iconButton("##act_chats", "Chats (Ctrl+B)", y, m_sidebarOpen && m_sidebarTab == 0, 0)) tabClick(0);
+    y += 44.0f;
+    if (iconButton("##act_mods", "Mods (Python)", y, m_sidebarOpen && m_sidebarTab == 1, 1)) tabClick(1);
+    y += 44.0f;
+    if (iconButton("##act_services", "Services", y, m_sidebarOpen && m_sidebarTab == 2, 2)) tabClick(2);
+    y += 44.0f;
+    if (iconButton("##act_registry", "Operation Registry", y, m_sidebarOpen && m_sidebarTab == 3, 3)) tabClick(3);
+    y += 44.0f;
+    if (iconButton("##act_market", "Marketplace", y, m_showMarketplace, 4)) m_showMarketplace = !m_showMarketplace;
+
+    const float botY = topY + height - 92.0f;
+    if (iconButton("##act_term", "Terminal (Ctrl+`)", botY, m_showTerminal, 5)) {
+        m_showTerminal = !m_showTerminal;
+        if (m_showTerminal && (!m_terminal || !m_terminal->IsRunning())) StartTerminalShell();
+        SaveState();
+    }
+    if (iconButton("##act_settings", "Settings (Ctrl+,)", botY + 44.0f, m_showSettings, 6)) {
+        m_showSettings = !m_showSettings;
+    }
+}
+
+void App::DrawSidebar(float x, float y, float width, float height) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(ImVec2(x, y), ImVec2(x + width, y + height), IM_COL32(24, 25, 29, 255));
+    dl->AddLine(ImVec2(x + width, y), ImVec2(x + width, y + height), IM_COL32(43, 45, 50, 255), 1.0f);
+
+    ImGui::SetCursorScreenPos(ImVec2(x, y));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 8.0f));
+    ImGui::BeginChild("##AUI_Sidebar", ImVec2(width - 1.0f, height), false);
+    const UiFonts& fonts = GetFonts();
+    static constexpr const char* kHeaders[] = {"CHATS", "MODS", "SERVICES", "REGISTRY"};
+    if (fonts.bold) ImGui::PushFont(fonts.bold);
+    ImGui::TextColored(ImVec4(0.62f, 0.65f, 0.72f, 1.0f), "%s", kHeaders[std::clamp(m_sidebarTab, 0, 3)]);
+    if (fonts.bold) ImGui::PopFont();
+    ImGui::SameLine(width - 34.0f);
+    if (ImGui::SmallButton("×##sb_close")) {
+        m_sidebarOpen = false;
+        SaveState();
+    }
+    ImGui::Separator();
+
+    if (m_sidebarTab == 0) {
+        if (ImGui::Button("+ New Chat", ImVec2(-1.0f, 0.0f))) NewChat();
+        ImGui::Spacing();
+        const Json chats = ListChats();
+        std::string sbDeleteId;
+        for (const Json& c : chats) {
+            const std::string cid = c.value("id", "");
+            const std::string title = c.value("title", cid);
+            if (ImGui::Selectable((title + "##sb_" + cid).c_str(), cid == m_activeChatId)) {
+                LoadChat(cid);
+            }
+            if (ImGui::BeginPopupContextItem(("##sb_ctx_" + cid).c_str())) {
+                if (ImGui::MenuItem("Delete chat & media")) {
+                    sbDeleteId = cid;
+                }
+                ImGui::EndPopup();
+            }
+        }
+        if (!sbDeleteId.empty()) {
+            std::string err;
+            if (!DeleteChat(sbDeleteId, err)) m_messages.push_back({"error", err});
+        }
+    } else if (m_sidebarTab == 1) {
+        if (ImGui::Button("Reload All", ImVec2(-1.0f, 0.0f))) m_mods.ReloadAll();
+        ImGui::Spacing();
+        const auto toggles = m_mods.PanelToggles();
+        if (!toggles.empty()) {
+            ImGui::TextDisabled("Panels");
+            for (const auto& [title, openFlag] : toggles) {
+                if (ImGui::Checkbox(title.c_str(), openFlag)) {
+                    m_mods.SetPanelStates({{title, *openFlag}});
+                    SaveState();
+                }
+            }
+            ImGui::Separator();
+        }
+        const Json mods = m_mods.DescribeMods();
+        for (const Json& mod : mods) {
+            const std::string name = mod.value("name", "");
+            const std::string state = mod.value("state", "");
+            const std::string err = mod.value("error", "");
+            const ImVec4 dotCol = err.empty()
+                ? ImVec4(0.30f, 0.85f, 0.55f, 1.0f)
+                : ImVec4(0.95f, 0.38f, 0.38f, 1.0f);
+            ImGui::TextColored(dotCol, "●");
+            ImGui::SameLine(0.0f, 6.0f);
+            ImGui::TextUnformatted(name.c_str());
+            if (!err.empty()) {
+                ImGui::PushID(name.c_str());
+                ImGui::TextColored(ImVec4(0.95f, 0.38f, 0.38f, 1.0f), "%s", err.c_str());
+                if (ImGui::SmallButton("Ask Agent to Fix")) {
+                    m_input = "Fix the error in mod `" + name + "` (`workspace/mods/" + name + ".py`):\n```\n" + err + "\n```";
+                    SubmitPrompt();
+                }
+                ImGui::PopID();
+            }
+            (void)state;
+        }
+    } else if (m_sidebarTab == 2) {
+        for (const ManagedService& svc : m_services.All()) {
+            ImGui::PushID(svc.spec.name.c_str());
+            const bool running = (svc.state == "running" || svc.state == "scheduled");
+            const ImVec4 dotCol = running
+                ? ImVec4(0.30f, 0.85f, 0.55f, 1.0f)
+                : (svc.state == "error" ? ImVec4(0.95f, 0.38f, 0.38f, 1.0f) : ImVec4(0.55f, 0.58f, 0.64f, 1.0f));
+            ImGui::TextColored(dotCol, "●");
+            ImGui::SameLine(0.0f, 6.0f);
+            ImGui::TextUnformatted(svc.spec.name.c_str());
+            std::string serr;
+            if (running) {
+                if (ImGui::SmallButton("Stop")) m_services.StopService(svc.spec.name, serr);
+            } else {
+                if (ImGui::SmallButton("Start")) m_services.StartService(svc.spec.name, serr);
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Logs")) {
+                m_selectedServiceLogs = svc.spec.name;
+                m_showServices = true;
+            }
+            ImGui::Separator();
+            ImGui::PopID();
+        }
+    } else if (m_sidebarTab == 3) {
+        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::InputTextWithHint("##sb_reg_filter", "Filter ops...", &m_sidebarRegFilter);
+        ImGui::Spacing();
+        const Json ops = m_registry.DescribeAll();
+        for (const Json& op : ops) {
+            const std::string name = op.value("name", "");
+            if (!m_sidebarRegFilter.empty() && name.find(m_sidebarRegFilter) == std::string::npos) continue;
+            ImGui::TextUnformatted(name.c_str());
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("%s", op.value("description", "").c_str());
+            }
+        }
+    }
+
+    ImGui::EndChild();
+    ImGui::PopStyleVar();
+}
+
+void App::DrawStatusBar(float y, float width, float height) {
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    const float x = vp->WorkPos.x;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(ImVec2(x, y), ImVec2(x + width, y + height), IM_COL32(20, 21, 24, 255));
+    dl->AddLine(ImVec2(x, y), ImVec2(x + width, y), IM_COL32(43, 45, 50, 255), 1.0f);
+
+    const std::string wsName = m_options.workspace.filename().string();
+    const std::string agentState = m_agent ? m_agent->StatusText() : (m_options.manifest.enableAgent ? "disconnected" : "agent off");
+    const bool connected = (agentState.find("ready") != std::string::npos || agentState.find("connected") != std::string::npos || agentState.find("busy") != std::string::npos);
+    const ImVec4 dotCol = connected
+        ? ImVec4(0.30f, 0.85f, 0.55f, 1.0f)
+        : ImVec4(0.58f, 0.62f, 0.70f, 1.0f);
+
+    ImGui::SetCursorScreenPos(ImVec2(x + 10.0f, y + 3.0f));
+    ImGui::TextColored(dotCol, "●");
+    ImGui::SameLine(0.0f, 6.0f);
+    ImGui::TextColored(ImVec4(0.78f, 0.81f, 0.87f, 1.0f), "%s · %s", m_activeProvider.c_str(), wsName.empty() ? "workspace" : wsName.c_str());
+    if (m_agent && !m_agent->CurrentModel().empty()) {
+        ImGui::SameLine(0.0f, 10.0f);
+        ImGui::TextDisabled("%s", m_agent->CurrentModel().c_str());
+    }
+
+    const std::string rightText =
+        std::to_string(m_mods.DescribeMods().size()) + " mods · " +
+        std::to_string(m_services.All().size()) + " services · v" AUI_VERSION;
+    const float rightW = ImGui::CalcTextSize(rightText.c_str()).x;
+    ImGui::SetCursorScreenPos(ImVec2(x + width - rightW - 14.0f, y + 3.0f));
+    ImGui::TextDisabled("%s", rightText.c_str());
+    ImGui::Dummy(ImVec2(0.0f, 0.0f));
 }
 
 void App::DrawChatPanel(const char* gpuBackend) {
@@ -4216,8 +4498,7 @@ void App::DrawChatPanel(const char* gpuBackend) {
     }
 
     const float chipsHeight = m_pendingMedia.empty() ? 0.0f : (ImGui::GetFrameHeightWithSpacing() + 4.0f);
-    const float statusLineHeight = ImGui::GetTextLineHeightWithSpacing() + 4.0f;
-    const float footerHeight = ImGui::GetFrameHeightWithSpacing() + 26.0f + chipsHeight + statusLineHeight;
+    const float footerHeight = 86.0f + chipsHeight;
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 10.0f));
     ImGui::BeginChild("ChatScroll", ImVec2(0.0f, -footerHeight), false);
     ImGui::PopStyleVar();
@@ -4354,11 +4635,24 @@ void App::DrawChatPanel(const char* gpuBackend) {
         chatDl->ChannelsSetCurrent(0);
         const ImVec2 cMin(cardMin.x + 2.0f, cardMin.y);
         const ImVec2 cMax(cardMin.x + cardW - 2.0f, cardMaxY - 2.0f);
-        chatDl->AddRectFilled(cMin, cMax, cardBg, 7.0f);
-        chatDl->AddRect(cMin, cMax, IM_COL32(255, 255, 255, 16), 7.0f, 0, 1.0f);
-        chatDl->AddRectFilled(cMin, ImVec2(cMin.x + 3.0f, cMax.y), stripeCol, 7.0f, ImDrawFlags_RoundCornersLeft);
+        if (isUser) {
+            // Claude Code in VS Code: subtle rounded dark card with crisp border, no loud side stripe.
+            chatDl->AddRectFilled(cMin, cMax, IM_COL32(36, 38, 44, 240), 8.0f);
+            chatDl->AddRect(cMin, cMax, IM_COL32(255, 255, 255, 22), 8.0f, 0, 1.0f);
+        } else if (isAssistant) {
+            // Borderless airy prose directly on the canvas with a faint bottom separator.
+            chatDl->AddLine(ImVec2(cMin.x + 4.0f, cMax.y + 3.0f), ImVec2(cMax.x - 4.0f, cMax.y + 3.0f), IM_COL32(255, 255, 255, 10), 1.0f);
+        } else if (isError) {
+            chatDl->AddRectFilled(cMin, cMax, IM_COL32(52, 22, 24, 185), 6.0f);
+            chatDl->AddRect(cMin, cMax, IM_COL32(239, 68, 68, 90), 6.0f, 0, 1.0f);
+        } else {
+            chatDl->AddRectFilled(cMin, cMax, IM_COL32(28, 30, 35, 130), 6.0f);
+            chatDl->AddRect(cMin, cMax, IM_COL32(255, 255, 255, 12), 6.0f, 0, 1.0f);
+        }
+        (void)cardBg;
+        (void)stripeCol;
         chatDl->ChannelsMerge();
-        ImGui::Dummy(ImVec2(0.0f, 6.0f));
+        ImGui::Dummy(ImVec2(0.0f, isAssistant ? 10.0f : 7.0f));
         ImGui::PopID();
     }
 
@@ -4477,64 +4771,166 @@ void App::DrawChatPanel(const char* gpuBackend) {
         tryPasteMedia();
     }
 
+    // Unified Claude Code-style rounded composer card
     ImGui::Spacing();
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 7.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10.0f, 7.0f));
     const bool active = m_agent && m_agent->IsTurnActive();
-    const float buttonWidth = active ? 236.0f : 156.0f;
-    ImGui::SetNextItemWidth(-(buttonWidth + ImGui::GetStyle().ItemSpacing.x));
-    ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.11f, 0.12f, 0.15f, 1.0f));
+    const std::string modeLabel = m_agent
+        ? (m_agent->BypassPermissions() ? "bypass" : (m_agent->CurrentMode().empty() ? "default" : m_agent->CurrentMode()))
+        : "none";
+    const ImVec2 compPos = ImGui::GetCursorScreenPos();
+    const float compW = ImGui::GetContentRegionAvail().x;
+    const float compH = 78.0f;
+    ImDrawList* compDl = ImGui::GetWindowDrawList();
+    compDl->AddRectFilled(compPos, ImVec2(compPos.x + compW, compPos.y + compH), IM_COL32(20, 21, 25, 255), 10.0f);
+    compDl->AddRect(compPos, ImVec2(compPos.x + compW, compPos.y + compH), IM_COL32(52, 55, 64, 255), 10.0f, 0, 1.0f);
+
+    ImGui::SetCursorScreenPos(ImVec2(compPos.x + 10.0f, compPos.y + 8.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6.0f, 5.0f));
+    ImGui::SetNextItemWidth(std::max(120.0f, compW - 20.0f));
+    ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
     const bool submitted = ImGui::InputTextWithHint(
         "##chat_input",
-        "Message Antigravity (Ctrl+V: image/audio/video/file), or /ops, /theme #RRGGBB...",
+        "Ask anything, paste media (Ctrl+V), or type /ops...",
         &m_input,
         ImGuiInputTextFlags_EnterReturnsTrue);
     ImGui::PopStyleColor();
     RecordCoreWidget("Chat", "input", "chat_input");
-    ImGui::SameLine();
-    if (ImGui::Button("Media", ImVec2(64.0f, 0.0f))) {
+
+    const float btnH = ImGui::GetTextLineHeight() + 8.0f;
+    const float rowY = compPos.y + compH - btnH - 9.0f;
+    const float sendW = 68.0f;
+    const float stopW = 60.0f;
+    const float rightBtnsW = active ? (stopW + 6.0f + sendW) : sendW;
+    const float leftMaxX = compPos.x + compW - rightBtnsW - 18.0f;
+
+    ImGui::SetCursorScreenPos(ImVec2(compPos.x + 10.0f, rowY));
+    ImGui::PushClipRect(ImVec2(compPos.x + 8.0f, rowY - 2.0f), ImVec2(std::max(compPos.x + 12.0f, leftMaxX), rowY + btnH + 2.0f), true);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(7.0f, 4.0f));
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(1.0f, 1.0f, 1.0f, 0.06f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(1.0f, 1.0f, 1.0f, 0.13f));
+    if (ImGui::Button("Media", ImVec2(0.0f, btnH))) {
         if (!tryPasteMedia()) {
             m_messages.push_back({"system", "No image, audio, video, or file found in clipboard."});
             m_scrollToBottom = true;
         }
     }
+    ImGui::PopStyleColor(2);
     RecordCoreWidget("Chat", "button", "Media");
-    ImGui::SameLine();
-    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(m_theme.accent[0], m_theme.accent[1], m_theme.accent[2], 0.90f));
+    ImGui::SameLine(0.0f, 6.0f);
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(1.0f, 1.0f, 1.0f, 0.06f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(1.0f, 1.0f, 1.0f, 0.13f));
+    if (ImGui::Button((m_activeProvider + " ▾##chat_provider_btn").c_str(), ImVec2(0.0f, btnH))) {
+        ImGui::OpenPopup("##chat_provider_popup");
+    }
+    if (ImGui::BeginPopup("##chat_provider_popup")) {
+        auto pick = [&](const char* label, const char* id) {
+            if (ImGui::MenuItem(label, nullptr, m_activeProvider == id)) {
+                m_activeProvider = id;
+                m_savedMode.clear();
+                SaveState();
+                ConnectActiveProvider();
+            }
+        };
+        pick("Antigravity (ACP)", "antigravity");
+        pick("Kimi (ACP)", "kimi");
+        pick("OpenCode (ACP)", "opencode");
+        pick("Gemini (ACP)", "gemini");
+        if (!m_customProviders.empty()) {
+            ImGui::Separator();
+            for (const ProviderConfig& custom : m_customProviders) {
+                pick(custom.name.c_str(), custom.id.c_str());
+            }
+        }
+        ImGui::Separator();
+        if (ImGui::MenuItem("Detect CLIs")) {
+            const Json res = m_registry.Call(*this, "providers.detect", Json::object());
+            m_messages.push_back({"system", "Detected CLIs:\n" + res.dump(2)});
+            m_scrollToBottom = true;
+        }
+        ImGui::EndPopup();
+    }
+
+    ImGui::SameLine(0.0f, 6.0f);
+    std::string curModelLabel = (m_agent && !m_agent->CurrentModel().empty()) ? m_agent->CurrentModel() : "model";
+    if (curModelLabel.size() > 22) curModelLabel = TruncateUtf8(curModelLabel, 20) + "…";
+    if (ImGui::Button((curModelLabel + " ▾##chat_model_btn").c_str(), ImVec2(0.0f, btnH))) {
+        ImGui::OpenPopup("##chat_model_popup");
+    }
+    if (ImGui::BeginPopup("##chat_model_popup")) {
+        if (m_agent && !m_agent->AvailableModels().empty()) {
+            for (const auto& model : m_agent->AvailableModels()) {
+                const bool selected = m_agent->CurrentModel() == model.id;
+                if (ImGui::MenuItem(model.name.c_str(), nullptr, selected)) {
+                    m_savedModel = model.id;
+                    m_agent->SetModel(model.id);
+                    SaveState();
+                }
+            }
+        } else {
+            ImGui::TextDisabled("No models reported");
+        }
+        ImGui::EndPopup();
+    }
+
+    ImGui::SameLine(0.0f, 6.0f);
+    if (ImGui::Button(("mode:" + modeLabel + " ▾##chat_mode_btn").c_str(), ImVec2(0.0f, btnH))) {
+        ImGui::OpenPopup("##chat_mode_popup");
+    }
+    if (ImGui::BeginPopup("##chat_mode_popup")) {
+        const bool isBypass = m_agent && m_agent->BypassPermissions();
+        if (m_agent) {
+            for (const auto& mode : m_agent->AvailableModes()) {
+                const bool selected = !isBypass && m_agent->CurrentMode() == mode.id;
+                if (ImGui::MenuItem(mode.name.c_str(), nullptr, selected)) {
+                    m_savedMode = mode.id;
+                    m_savedBypass = false;
+                    m_agent->SetMode(mode.id);
+                    SaveState();
+                }
+                if (!mode.description.empty() && ImGui::IsItemHovered()) {
+                    ImGui::SetTooltip("%s", mode.description.c_str());
+                }
+            }
+            if (!m_agent->AvailableModes().empty()) ImGui::Separator();
+            if (ImGui::MenuItem("Bypass permissions (auto-allow)", nullptr, isBypass)) {
+                m_savedBypass = !isBypass;
+                m_agent->SetBypassPermissions(m_savedBypass);
+                SaveState();
+                m_messages.push_back({"system", m_savedBypass ? "Bypass permissions enabled (auto-allowing tools)." : "Bypass permissions disabled (asking before tools)."});
+                m_scrollToBottom = true;
+            }
+        } else {
+            ImGui::TextDisabled("Not connected");
+        }
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleColor(2);
+    ImGui::PopClipRect();
+
+    ImGui::SetCursorScreenPos(ImVec2(compPos.x + compW - rightBtnsW - 10.0f, rowY));
+    if (active) {
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.75f, 0.24f, 0.26f, 0.90f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.88f, 0.28f, 0.30f, 1.0f));
+        if (ImGui::Button("Stop", ImVec2(stopW, btnH))) {
+            m_agent->Cancel();
+        }
+        ImGui::PopStyleColor(2);
+        RecordCoreWidget("Chat", "button", "Stop");
+        ImGui::SameLine(0.0f, 6.0f);
+    }
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(m_theme.accent[0], m_theme.accent[1], m_theme.accent[2], 0.92f));
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(m_theme.accent[0], m_theme.accent[1], m_theme.accent[2], 1.0f));
-    if (ImGui::Button("Send", ImVec2(76.0f, 0.0f)) || submitted) {
+    if (ImGui::Button("Send", ImVec2(sendW, btnH)) || submitted) {
         SubmitPrompt();
         ImGui::SetKeyboardFocusHere(-1);
     }
     ImGui::PopStyleColor(2);
     RecordCoreWidget("Chat", "button", "Send");
-    if (active) {
-        ImGui::SameLine();
-        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.75f, 0.24f, 0.26f, 0.90f));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.88f, 0.28f, 0.30f, 1.0f));
-        if (ImGui::Button("Stop", ImVec2(76.0f, 0.0f))) {
-            m_agent->Cancel();
-        }
-        ImGui::PopStyleColor(2);
-        RecordCoreWidget("Chat", "button", "Stop");
-    }
-    ImGui::PopStyleVar(2);
-
-    const std::string status = m_agent ? m_agent->StatusText() : "disconnected";
-    const std::string modeLabel = m_agent
-        ? (m_agent->BypassPermissions() ? "bypass" : (m_agent->CurrentMode().empty() ? "default" : m_agent->CurrentMode()))
-        : "none";
-    const std::string usage = (m_agent && !m_agent->UsageSummary().empty()) ? ("  |  " + m_agent->UsageSummary()) : "";
-    const std::string modelShort = (m_agent && !m_agent->CurrentModel().empty()) ? ("  |  " + m_agent->CurrentModel()) : "";
-    ImGui::Spacing();
-    ImGui::TextDisabled("%s  |  %s [%s]  |  mode:%s%s%s  |  mods:%s",
-                        gpuBackend,
-                        m_activeProvider.c_str(),
-                        status.c_str(),
-                        modeLabel.c_str(),
-                        modelShort.c_str(),
-                        usage.c_str(),
-                        m_mods.IsReady() ? "on" : "off");
+    ImGui::PopStyleVar(3);
+    ImGui::SetCursorScreenPos(ImVec2(compPos.x, compPos.y + compH + 2.0f));
+    ImGui::Dummy(ImVec2(0.0f, 0.0f));
+    (void)gpuBackend;
 
     ImGui::End();
 }

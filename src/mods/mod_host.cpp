@@ -1704,7 +1704,7 @@ void ModHost::Tick() {
     scanDir(m_globalModsDir);
 }
 
-void ModHost::DrawPanels() {
+void ModHost::DrawPanels(bool frameless) {
     g_inspectedWidgets.clear();
     if (!m_ready || g_mods.empty()) return;
 
@@ -1713,7 +1713,14 @@ void ModHost::DrawPanels() {
         for (LivePanel& panel : mod.panels) {
             if (!panel.open) continue;
             const std::string winTitle = panel.title + "###mod_" + mod.name + "_" + panel.title;
+            if (frameless) {
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+            }
             ImGui::Begin(winTitle.c_str(), &panel.open);
+            if (frameless) {
+                ImGui::PopStyleVar(2);
+            }
             if (!panel.error.empty()) {
                 ImGui::TextColored(ImVec4(0.95f, 0.38f, 0.38f, 1.0f), "Mod error: %s", panel.error.c_str());
                 if (ImGui::Button("Retry")) {

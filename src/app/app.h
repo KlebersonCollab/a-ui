@@ -7,6 +7,7 @@
 #include "services/supervisor.h"
 #include "ui/theme.h"
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -37,6 +38,7 @@ struct AppManifest {
     bool showChat = true;
     bool showWorkbench = true;
     bool showMenuBar = true;
+    bool showSidebar = true;
     bool enableAgent = true;
     bool offerRegister = true;
 };
@@ -50,6 +52,14 @@ struct RuntimeOptions {
 };
 
 AppManifest LoadAppManifest(const std::filesystem::path& appDir);
+
+struct WindowControls {
+    std::function<void()> minimize;
+    std::function<void()> toggleMaximize;
+    std::function<void()> close;
+    std::function<bool()> isMaximized;
+    std::function<void(float height, float leftKeepOut, float rightKeepOut, float centerX0, float centerX1)> setDrag;
+};
 
 class App {
 public:
@@ -71,6 +81,7 @@ public:
     ServiceSupervisor& Services() { return m_services; }
     const std::string& SocketPath() const { return m_channel.SocketPath(); }
 
+    void SetWindowControls(WindowControls controls) { m_winControls = std::move(controls); }
     bool IsRestartRequested() const { return m_restartRequested; }
 
 private:
@@ -110,6 +121,7 @@ private:
                             bool showChat,
                             bool showWorkbench,
                             bool showMenuBar,
+                            bool showSidebar,
                             bool enableAgent,
                             bool includeData,
                             bool createArchive);
@@ -126,6 +138,9 @@ private:
     void ConnectActiveProvider();
     void HandleAgentEvent(const TimelineEvent& ev);
     void DrawDockspace(const char* gpuBackend);
+    void DrawActivityBar(float topY, float height);
+    void DrawSidebar(float x, float y, float width, float height);
+    void DrawStatusBar(float y, float width, float height);
     void DrawChatPanel(const char* gpuBackend);
     void DrawRegistryPanel();
     void DrawServicesPanel();
@@ -133,6 +148,7 @@ private:
     void SubmitPrompt();
 
     RuntimeOptions m_options;
+    WindowControls m_winControls;
     OperationRegistry m_registry;
     RemoteChannel m_channel;
     ModHost m_mods;
@@ -183,6 +199,7 @@ private:
     bool m_buildShowChat = false;
     bool m_buildShowWorkbench = false;
     bool m_buildShowMenuBar = true;
+    bool m_buildShowSidebar = false;
     bool m_buildEnableAgent = false;
     bool m_buildIncludeData = false;
     bool m_buildArchive = true;
@@ -264,6 +281,9 @@ private:
     bool m_showRegistry = true;
     bool m_showServices = true;
     bool m_showMods = true;
+    bool m_sidebarOpen = true;
+    int m_sidebarTab = 0; // 0 = Chats, 1 = Mods, 2 = Services, 3 = Registry
+    std::string m_sidebarRegFilter;
 };
 
 } // namespace aui

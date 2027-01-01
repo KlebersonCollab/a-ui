@@ -165,6 +165,8 @@ void ApplyTheme(const ThemeColors& theme) {
     style.FrameBorderSize = 0.0f;
     style.TabBorderSize = 0.0f;
     style.TabBarBorderSize = 1.0f;
+    style.DockingSeparatorSize = 2.0f;
+    style.WindowMenuButtonPosition = ImGuiDir_None;
 
     ImVec4* colors = style.Colors;
     const ImVec4 bg(theme.bg[0], theme.bg[1], theme.bg[2], theme.bg[3]);
@@ -222,7 +224,8 @@ void ApplyTheme(const ThemeColors& theme) {
     colors[ImGuiCol_TabSelectedOverline] = transparent;
     colors[ImGuiCol_TabDimmedSelectedOverline] = transparent;
     colors[ImGuiCol_DockingEmptyBg] = bg;
-    colors[ImGuiCol_DockingPreview] = ImVec4(accent.x, accent.y, accent.z, 0.28f);
+    colors[ImGuiCol_DockingPreview] = ImVec4(accent.x, accent.y, accent.z, 0.24f);
+    colors[ImGuiCol_BorderShadow] = transparent;
     colors[ImGuiCol_TextSelectedBg] = ImVec4(accent.x, accent.y, accent.z, 0.35f);
     colors[ImGuiCol_DragDropTarget] = accent;
     colors[ImGuiCol_NavCursor] = accent;

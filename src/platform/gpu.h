@@ -35,6 +35,13 @@ public:
     virtual void Close() = 0;
     virtual const char* BackendName() const = 0;
     virtual float DisplayScale() const = 0;
+    virtual void Minimize() {}
+    virtual void ToggleMaximize() {}
+    virtual void RequestClose() {}
+    virtual bool IsMaximized() const { return false; }
+    virtual void SetTitleBarDrag(float height, float leftKeepOut, float rightKeepOut, float centerX0, float centerX1) {
+        (void)height; (void)leftKeepOut; (void)rightKeepOut; (void)centerX0; (void)centerX1;
+    }
 };
 
 struct ClipboardMedia {
