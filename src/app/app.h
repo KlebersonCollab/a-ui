@@ -103,6 +103,8 @@ private:
     std::string m_savedMode;
     std::string m_savedModel;
     std::string m_githubRepo;
+    std::string m_remoteUpdateTag;
+    std::string m_remoteUpdateUrl;
     std::string m_paletteFilter;
     std::unique_ptr<ChildProcess> m_terminal;
     std::vector<std::string> m_terminalLines;

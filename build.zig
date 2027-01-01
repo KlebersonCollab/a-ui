@@ -16,12 +16,14 @@ pub fn build(b: *std.Build) void {
         .link_libcpp = true,
     });
 
+    const version = @import("build.zig.zon").version;
     const cpp_flags = [_][]const u8{
         "-std=c++23",
         "-Wall",
         "-Wextra",
         "-Werror",
         "-DIMGUI_USE_WCHAR32",
+        b.fmt("-DAUI_VERSION=\"{s}\"", .{version}),
     };
     const imgui_flags = [_][]const u8{
         "-std=c++23",

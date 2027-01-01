@@ -1687,7 +1687,7 @@ void App::DrawSettingsPanel() {
         if (ImGui::InputTextWithHint("GitHub repo", "owner/a-ui", &m_githubRepo)) {
             SaveState();
         }
-        ImGui::TextDisabled("Current version: v0.1.0");
+        ImGui::TextDisabled("Current version: v%s", AUI_VERSION);
     } else if (selected == "Paths & Runtime") {
         ImGui::TextColored(ImVec4(m_theme.accent[0], m_theme.accent[1], m_theme.accent[2], 1.0f), "Paths & Runtime");
         ImGui::Separator();
@@ -1893,45 +1893,97 @@ void App::DrawDockspace(const char*) {
             }
             ImGui::Separator();
             if (ImGui::MenuItem("Check for updates (GitHub)")) {
-                const std::string stateFile = (m_options.workspace / "state.json").string();
-                std::string repo;
-                try {
-                    std::ifstream in(stateFile);
-                    if (in) repo = Json::parse(in).value("githubRepo", "");
-                } catch (...) {}
-                if (repo.empty()) {
-                    m_messages.push_back({"system", "Set `\"githubRepo\": \"owner/repo\"` in workspace/state.json to enable GitHub release checks (current: v0.1.0)."});
+                if (m_githubRepo.empty()) {
+                    m_messages.push_back({"system", "Set GitHub repo in Settings -> Updates (current: v" AUI_VERSION ")."});
                 } else {
+#if defined(_WIN32)
+                    const std::string assetName = "a-ui-windows-x64.zip";
+#elif defined(__APPLE__)
+                    const std::string assetName = "a-ui-macos-arm64.tar.gz";
+#else
+                    const std::string assetName = "a-ui-linux-x64.tar.gz";
+#endif
                     const std::string cmd =
                         "python3 - <<'PY'\n"
                         "import urllib.request, urllib.error, json\n"
                         "hdr = {'User-Agent': 'a-ui'}\n"
-                        "repo = " + Json(repo).dump() + "\n"
+                        "repo = " + Json(m_githubRepo).dump() + "\n"
+                        "want = " + Json(assetName).dump() + "\n"
                         "def fetch(u):\n"
                         "    return json.loads(urllib.request.urlopen(urllib.request.Request(u, headers=hdr), timeout=6).read())\n"
                         "try:\n"
                         "    d = fetch('https://api.github.com/repos/' + repo + '/releases/latest')\n"
-                        "    print('Latest release: ' + d.get('tag_name', 'unknown'))\n"
+                        "    tag = d.get('tag_name', '')\n"
+                        "    url = next((a.get('browser_download_url','') for a in d.get('assets',[]) if a.get('name') == want), '')\n"
+                        "    print(json.dumps({'tag': tag, 'url': url}))\n"
                         "except urllib.error.HTTPError as e:\n"
-                        "    if e.code == 404:\n"
-                        "        t = fetch('https://api.github.com/repos/' + repo + '/tags')\n"
-                        "        print('No published release yet (latest tag: ' + (t[0]['name'] if t else 'none') + ')')\n"
-                        "    else:\n"
-                        "        print('GitHub HTTP ' + str(e.code))\n"
+                        "    print(json.dumps({'error': 'GitHub HTTP ' + str(e.code)}))\n"
                         "except Exception as ex:\n"
-                        "    print('Error: ' + str(ex))\n"
+                        "    print(json.dumps({'error': str(ex)}))\n"
                         "PY\n";
                     FILE* pipe = popen(cmd.c_str(), "r");
                     std::string out;
                     if (pipe) {
-                        char buf[512];
+                        char buf[1024];
                         while (fgets(buf, sizeof(buf), pipe)) out += buf;
                         pclose(pipe);
                     }
-                    while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) out.pop_back();
-                    m_messages.push_back({"system", out.empty() ? "Could not reach GitHub." : ("Current: v0.1.0 | " + out)});
+                    try {
+                        const Json info = Json::parse(out);
+                        if (info.contains("error")) {
+                            m_messages.push_back({"error", info.value("error", "Update check failed")});
+                        } else {
+                            const std::string tag = info.value("tag", "");
+                            const std::string url = info.value("url", "");
+                            if (!tag.empty() && tag != std::string("v") + AUI_VERSION && !url.empty()) {
+                                m_remoteUpdateTag = tag;
+                                m_remoteUpdateUrl = url;
+                                m_messages.push_back({"system", "Update available: " + tag + " (current: v" AUI_VERSION "). Click 'Upgrade to " + tag + "' in the top bar."});
+                            } else {
+                                m_remoteUpdateTag.clear();
+                                m_remoteUpdateUrl.clear();
+                                m_messages.push_back({"system", "Up to date (current: v" AUI_VERSION ", latest: " + tag + ")."});
+                            }
+                        }
+                    } catch (...) {
+                        m_messages.push_back({"error", "Could not parse GitHub release response."});
+                    }
                 }
                 m_scrollToBottom = true;
+            }
+            if (!m_remoteUpdateTag.empty() && !m_remoteUpdateUrl.empty()) {
+                if (ImGui::MenuItem(("Upgrade to " + m_remoteUpdateTag).c_str())) {
+#if !defined(_WIN32)
+                    const std::string stageDir = "/tmp/aui-release-update";
+                    const std::string archive = stageDir + "/release.tar.gz";
+                    const std::string dlCmd =
+                        "rm -rf " + stageDir + " && mkdir -p " + stageDir +
+                        " && python3 -c \"import urllib.request; urllib.request.urlretrieve(" + Json(m_remoteUpdateUrl).dump() + ", '" + archive + "')\""
+                        " && tar -xzf " + archive + " -C " + stageDir;
+                    if (std::system(dlCmd.c_str()) == 0) {
+                        SaveActiveChat();
+                        SaveState();
+                        const std::filesystem::path updater = m_options.appDir / "aui-update";
+                        const std::filesystem::path newExe = std::filesystem::path(stageDir) / "aui";
+                        if (std::filesystem::is_regular_file(updater) && std::filesystem::is_regular_file(newExe)) {
+                            const pid_t pid = fork();
+                            if (pid == 0) {
+                                setsid();
+                                const std::string pidStr = std::to_string(getppid());
+                                const std::string srcStr = newExe.string();
+                                const std::string dstStr = m_options.exePath.string();
+                                const std::string wsStr = m_options.workspace.string();
+                                execl(updater.c_str(), updater.c_str(), pidStr.c_str(), srcStr.c_str(), dstStr.c_str(), wsStr.c_str(), nullptr);
+                                _exit(127);
+                            }
+                            m_restartRequested = true;
+                        }
+                    } else {
+                        m_messages.push_back({"error", "Failed to download release " + m_remoteUpdateTag});
+                        m_scrollToBottom = true;
+                    }
+#endif
+                }
             }
             ImGui::EndMenu();
         }
@@ -1962,6 +2014,40 @@ void App::DrawDockspace(const char*) {
                 ImGui::TextDisabled("Not connected");
             }
             ImGui::EndMenu();
+        }
+        if (!m_remoteUpdateTag.empty() && !m_remoteUpdateUrl.empty()) {
+            ImGui::Separator();
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.18f, 0.65f, 0.38f, 0.90f));
+            if (ImGui::SmallButton(("Upgrade to " + m_remoteUpdateTag).c_str())) {
+#if !defined(_WIN32)
+                const std::string stageDir = "/tmp/aui-release-update";
+                const std::string archive = stageDir + "/release.tar.gz";
+                const std::string dlCmd =
+                    "rm -rf " + stageDir + " && mkdir -p " + stageDir +
+                    " && python3 -c \"import urllib.request; urllib.request.urlretrieve(" + Json(m_remoteUpdateUrl).dump() + ", '" + archive + "')\""
+                    " && tar -xzf " + archive + " -C " + stageDir;
+                if (std::system(dlCmd.c_str()) == 0) {
+                    SaveActiveChat();
+                    SaveState();
+                    const std::filesystem::path updater = m_options.appDir / "aui-update";
+                    const std::filesystem::path newExe = std::filesystem::path(stageDir) / "aui";
+                    if (std::filesystem::is_regular_file(updater) && std::filesystem::is_regular_file(newExe)) {
+                        const pid_t pid = fork();
+                        if (pid == 0) {
+                            setsid();
+                            const std::string pidStr = std::to_string(getppid());
+                            const std::string srcStr = newExe.string();
+                            const std::string dstStr = m_options.exePath.string();
+                            const std::string wsStr = m_options.workspace.string();
+                            execl(updater.c_str(), updater.c_str(), pidStr.c_str(), srcStr.c_str(), dstStr.c_str(), wsStr.c_str(), nullptr);
+                            _exit(127);
+                        }
+                        m_restartRequested = true;
+                    }
+                }
+#endif
+            }
+            ImGui::PopStyleColor();
         }
         if (m_updateAvailable) {
             ImGui::Separator();
