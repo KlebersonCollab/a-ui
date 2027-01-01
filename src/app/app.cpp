@@ -1903,23 +1903,24 @@ void App::DrawDockspace(const char*) {
                     m_messages.push_back({"system", "Set `\"githubRepo\": \"owner/repo\"` in workspace/state.json to enable GitHub release checks (current: v0.1.0)."});
                 } else {
                     const std::string cmd =
-                        "python3 -c \""
-                        "import urllib.request, urllib.error, json; "
-                        "hdr={'User-Agent':'a-ui'}; "
-                        "repo='" + repo + "'; "
-                        "def fetch(u): return json.loads(urllib.request.urlopen(urllib.request.Request(u,headers=hdr),timeout=6).read()); "
+                        "python3 - <<'PY'\n"
+                        "import urllib.request, urllib.error, json\n"
+                        "hdr = {'User-Agent': 'a-ui'}\n"
+                        "repo = " + Json(repo).dump() + "\n"
+                        "def fetch(u):\n"
+                        "    return json.loads(urllib.request.urlopen(urllib.request.Request(u, headers=hdr), timeout=6).read())\n"
                         "try:\n"
-                        " d=fetch('https://api.github.com/repos/'+repo+'/releases/latest'); "
-                        " print('Latest release: '+d.get('tag_name','unknown'))\n"
+                        "    d = fetch('https://api.github.com/repos/' + repo + '/releases/latest')\n"
+                        "    print('Latest release: ' + d.get('tag_name', 'unknown'))\n"
                         "except urllib.error.HTTPError as e:\n"
-                        " if e.code==404:\n"
-                        "  t=fetch('https://api.github.com/repos/'+repo+'/tags'); "
-                        "  print('No published release yet (latest tag: '+(t[0]['name'] if t else 'none')+')')\n"
-                        " else:\n"
-                        "  print('GitHub HTTP '+str(e.code))\n"
+                        "    if e.code == 404:\n"
+                        "        t = fetch('https://api.github.com/repos/' + repo + '/tags')\n"
+                        "        print('No published release yet (latest tag: ' + (t[0]['name'] if t else 'none') + ')')\n"
+                        "    else:\n"
+                        "        print('GitHub HTTP ' + str(e.code))\n"
                         "except Exception as ex:\n"
-                        " print('Error: '+str(ex))"
-                        "\"";
+                        "    print('Error: ' + str(ex))\n"
+                        "PY\n";
                     FILE* pipe = popen(cmd.c_str(), "r");
                     std::string out;
                     if (pipe) {
