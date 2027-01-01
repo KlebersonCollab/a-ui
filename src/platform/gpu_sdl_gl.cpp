@@ -369,4 +369,285 @@ uintptr_t LoadGpuTextureFromMemory(const std::string& key, const std::vector<uin
     return id;
 }
 
+namespace {
+
+// Minimal GL 3.0 FBO/shader function pointers loaded via SDL_GL_GetProcAddress
+// (zero external loader dependency; works identically on Linux, Windows, macOS).
+struct Gl3Procs {
+    bool tried = false;
+    bool ok = false;
+    PFNGLGENFRAMEBUFFERSPROC GenFramebuffers = nullptr;
+    PFNGLDELETEFRAMEBUFFERSPROC DeleteFramebuffers = nullptr;
+    PFNGLBINDFRAMEBUFFERPROC BindFramebuffer = nullptr;
+    PFNGLFRAMEBUFFERTEXTURE2DPROC FramebufferTexture2D = nullptr;
+    PFNGLGENRENDERBUFFERSPROC GenRenderbuffers = nullptr;
+    PFNGLDELETERENDERBUFFERSPROC DeleteRenderbuffers = nullptr;
+    PFNGLBINDRENDERBUFFERPROC BindRenderbuffer = nullptr;
+    PFNGLRENDERBUFFERSTORAGEPROC RenderbufferStorage = nullptr;
+    PFNGLFRAMEBUFFERRENDERBUFFERPROC FramebufferRenderbuffer = nullptr;
+    PFNGLCHECKFRAMEBUFFERSTATUSPROC CheckFramebufferStatus = nullptr;
+    PFNGLCREATESHADERPROC CreateShader = nullptr;
+    PFNGLSHADERSOURCEPROC ShaderSource = nullptr;
+    PFNGLCOMPILESHADERPROC CompileShader = nullptr;
+    PFNGLGETSHADERIVPROC GetShaderiv = nullptr;
+    PFNGLDELETESHADERPROC DeleteShader = nullptr;
+    PFNGLCREATEPROGRAMPROC CreateProgram = nullptr;
+    PFNGLATTACHSHADERPROC AttachShader = nullptr;
+    PFNGLLINKPROGRAMPROC LinkProgram = nullptr;
+    PFNGLGETPROGRAMIVPROC GetProgramiv = nullptr;
+    PFNGLUSEPROGRAMPROC UseProgram = nullptr;
+    PFNGLGETUNIFORMLOCATIONPROC GetUniformLocation = nullptr;
+    PFNGLUNIFORMMATRIX4FVPROC UniformMatrix4fv = nullptr;
+    PFNGLUNIFORM3FPROC Uniform3f = nullptr;
+    PFNGLGENVERTEXARRAYSPROC GenVertexArrays = nullptr;
+    PFNGLBINDVERTEXARRAYPROC BindVertexArray = nullptr;
+    PFNGLGENBUFFERSPROC GenBuffers = nullptr;
+    PFNGLBINDBUFFERPROC BindBuffer = nullptr;
+    PFNGLBUFFERDATAPROC BufferData = nullptr;
+    PFNGLENABLEVERTEXATTRIBARRAYPROC EnableVertexAttribArray = nullptr;
+    PFNGLVERTEXATTRIBPOINTERPROC VertexAttribPointer = nullptr;
+};
+
+Gl3Procs g_gl3;
+GLuint g_program3D = 0;
+GLint g_locMvp = -1;
+GLint g_locLight = -1;
+
+struct FboTarget {
+    GLuint fbo = 0;
+    GLuint colorTex = 0;
+    GLuint depthRbo = 0;
+    GLuint vao = 0;
+    GLuint vbo = 0;
+    int w = 0;
+    int h = 0;
+};
+
+std::map<std::string, FboTarget> g_fboTargets;
+
+bool EnsureGl3AndShader() {
+    if (g_gl3.tried) return g_gl3.ok;
+    g_gl3.tried = true;
+    auto load = [&](auto& fn, const char* name) {
+        fn = reinterpret_cast<std::remove_reference_t<decltype(fn)>>(SDL_GL_GetProcAddress(name));
+        return fn != nullptr;
+    };
+    const bool loaded =
+        load(g_gl3.GenFramebuffers, "glGenFramebuffers") &&
+        load(g_gl3.DeleteFramebuffers, "glDeleteFramebuffers") &&
+        load(g_gl3.BindFramebuffer, "glBindFramebuffer") &&
+        load(g_gl3.FramebufferTexture2D, "glFramebufferTexture2D") &&
+        load(g_gl3.GenRenderbuffers, "glGenRenderbuffers") &&
+        load(g_gl3.DeleteRenderbuffers, "glDeleteRenderbuffers") &&
+        load(g_gl3.BindRenderbuffer, "glBindRenderbuffer") &&
+        load(g_gl3.RenderbufferStorage, "glRenderbufferStorage") &&
+        load(g_gl3.FramebufferRenderbuffer, "glFramebufferRenderbuffer") &&
+        load(g_gl3.CheckFramebufferStatus, "glCheckFramebufferStatus") &&
+        load(g_gl3.CreateShader, "glCreateShader") &&
+        load(g_gl3.ShaderSource, "glShaderSource") &&
+        load(g_gl3.CompileShader, "glCompileShader") &&
+        load(g_gl3.GetShaderiv, "glGetShaderiv") &&
+        load(g_gl3.DeleteShader, "glDeleteShader") &&
+        load(g_gl3.CreateProgram, "glCreateProgram") &&
+        load(g_gl3.AttachShader, "glAttachShader") &&
+        load(g_gl3.LinkProgram, "glLinkProgram") &&
+        load(g_gl3.GetProgramiv, "glGetProgramiv") &&
+        load(g_gl3.UseProgram, "glUseProgram") &&
+        load(g_gl3.GetUniformLocation, "glGetUniformLocation") &&
+        load(g_gl3.UniformMatrix4fv, "glUniformMatrix4fv") &&
+        load(g_gl3.Uniform3f, "glUniform3f") &&
+        load(g_gl3.GenVertexArrays, "glGenVertexArrays") &&
+        load(g_gl3.BindVertexArray, "glBindVertexArray") &&
+        load(g_gl3.GenBuffers, "glGenBuffers") &&
+        load(g_gl3.BindBuffer, "glBindBuffer") &&
+        load(g_gl3.BufferData, "glBufferData") &&
+        load(g_gl3.EnableVertexAttribArray, "glEnableVertexAttribArray") &&
+        load(g_gl3.VertexAttribPointer, "glVertexAttribPointer");
+    if (!loaded) return false;
+
+#if defined(__APPLE__)
+    const char* vsSrc =
+        "#version 150\n"
+        "layout(location=0) in vec3 aPos;\n"
+        "layout(location=1) in vec3 aNormal;\n"
+        "layout(location=2) in vec4 aColor;\n"
+        "uniform mat4 uMvp;\n"
+        "out vec3 vNormal;\n"
+        "out vec4 vColor;\n"
+        "void main() {\n"
+        "  gl_Position = uMvp * vec4(aPos, 1.0);\n"
+        "  vNormal = aNormal;\n"
+        "  vColor = aColor;\n"
+        "}\n";
+    const char* fsSrc =
+        "#version 150\n"
+        "in vec3 vNormal;\n"
+        "in vec4 vColor;\n"
+        "uniform vec3 uLightDir;\n"
+        "out vec4 FragColor;\n"
+        "void main() {\n"
+        "  float ndl = abs(dot(normalize(vNormal), normalize(uLightDir)));\n"
+        "  float shade = 0.36 + 0.72 * ndl;\n"
+        "  FragColor = vec4(vColor.rgb * shade, vColor.a);\n"
+        "}\n";
+#else
+    const char* vsSrc =
+        "#version 130\n"
+        "in vec3 aPos;\n"
+        "in vec3 aNormal;\n"
+        "in vec4 aColor;\n"
+        "uniform mat4 uMvp;\n"
+        "out vec3 vNormal;\n"
+        "out vec4 vColor;\n"
+        "void main() {\n"
+        "  gl_Position = uMvp * vec4(aPos, 1.0);\n"
+        "  vNormal = aNormal;\n"
+        "  vColor = aColor;\n"
+        "}\n";
+    const char* fsSrc =
+        "#version 130\n"
+        "in vec3 vNormal;\n"
+        "in vec4 vColor;\n"
+        "uniform vec3 uLightDir;\n"
+        "out vec4 FragColor;\n"
+        "void main() {\n"
+        "  float ndl = abs(dot(normalize(vNormal), normalize(uLightDir)));\n"
+        "  float shade = 0.36 + 0.72 * ndl;\n"
+        "  FragColor = vec4(vColor.rgb * shade, vColor.a);\n"
+        "}\n";
+#endif
+
+    auto compile = [&](GLenum type, const char* src) -> GLuint {
+        GLuint sh = g_gl3.CreateShader(type);
+        g_gl3.ShaderSource(sh, 1, &src, nullptr);
+        g_gl3.CompileShader(sh);
+        GLint ok = 0;
+        g_gl3.GetShaderiv(sh, GL_COMPILE_STATUS, &ok);
+        if (!ok) {
+            g_gl3.DeleteShader(sh);
+            return 0;
+        }
+        return sh;
+    };
+
+    const GLuint vs = compile(GL_VERTEX_SHADER, vsSrc);
+    const GLuint fs = compile(GL_FRAGMENT_SHADER, fsSrc);
+    if (!vs || !fs) {
+        if (vs) g_gl3.DeleteShader(vs);
+        if (fs) g_gl3.DeleteShader(fs);
+        return false;
+    }
+
+    g_program3D = g_gl3.CreateProgram();
+    g_gl3.AttachShader(g_program3D, vs);
+    g_gl3.AttachShader(g_program3D, fs);
+    g_gl3.LinkProgram(g_program3D);
+    g_gl3.DeleteShader(vs);
+    g_gl3.DeleteShader(fs);
+
+    GLint linkOk = 0;
+    g_gl3.GetProgramiv(g_program3D, GL_LINK_STATUS, &linkOk);
+    if (!linkOk) return false;
+
+    g_locMvp = g_gl3.GetUniformLocation(g_program3D, "uMvp");
+    g_locLight = g_gl3.GetUniformLocation(g_program3D, "uLightDir");
+    g_gl3.ok = true;
+    return true;
+}
+
+} // namespace
+
+uintptr_t RenderViewport3DFbo(const std::string& id,
+                              int width,
+                              int height,
+                              const float mvp[16],
+                              const float lightDir[3],
+                              const float bg[4],
+                              const std::vector<GpuVertex3D>& vertices,
+                              bool wireframe) {
+    if (width <= 0 || height <= 0 || !EnsureGl3AndShader()) return 0;
+
+    FboTarget& t = g_fboTargets[id];
+    if (t.fbo == 0 || t.w != width || t.h != height) {
+        if (t.fbo) g_gl3.DeleteFramebuffers(1, &t.fbo);
+        if (t.colorTex) glDeleteTextures(1, &t.colorTex);
+        if (t.depthRbo) g_gl3.DeleteRenderbuffers(1, &t.depthRbo);
+
+        t.w = width;
+        t.h = height;
+        g_gl3.GenFramebuffers(1, &t.fbo);
+        g_gl3.BindFramebuffer(GL_FRAMEBUFFER, t.fbo);
+
+        glGenTextures(1, &t.colorTex);
+        glBindTexture(GL_TEXTURE_2D, t.colorTex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        g_gl3.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t.colorTex, 0);
+
+        g_gl3.GenRenderbuffers(1, &t.depthRbo);
+        g_gl3.BindRenderbuffer(GL_RENDERBUFFER, t.depthRbo);
+        g_gl3.RenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, width, height);
+        g_gl3.FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, t.depthRbo);
+
+        if (g_gl3.CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+            g_gl3.BindFramebuffer(GL_FRAMEBUFFER, 0);
+            return 0;
+        }
+        if (t.vao == 0) {
+            g_gl3.GenVertexArrays(1, &t.vao);
+            g_gl3.GenBuffers(1, &t.vbo);
+        }
+    }
+
+    GLint prevFbo = 0;
+    GLint prevViewport[4] = {};
+    GLint prevProg = 0;
+    GLboolean prevDepth = glIsEnabled(GL_DEPTH_TEST);
+    GLboolean prevBlend = glIsEnabled(GL_BLEND);
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
+    glGetIntegerv(GL_VIEWPORT, prevViewport);
+    glGetIntegerv(GL_CURRENT_PROGRAM, &prevProg);
+
+    g_gl3.BindFramebuffer(GL_FRAMEBUFFER, t.fbo);
+    glViewport(0, 0, width, height);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glClearColor(bg[0], bg[1], bg[2], bg[3]);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+    if (!vertices.empty()) {
+        g_gl3.UseProgram(g_program3D);
+        g_gl3.UniformMatrix4fv(g_locMvp, 1, GL_FALSE, mvp);
+        g_gl3.Uniform3f(g_locLight, lightDir[0], lightDir[1], lightDir[2]);
+
+        g_gl3.BindVertexArray(t.vao);
+        g_gl3.BindBuffer(GL_ARRAY_BUFFER, t.vbo);
+        g_gl3.BufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(vertices.size() * sizeof(GpuVertex3D)), vertices.data(), GL_DYNAMIC_DRAW);
+
+        g_gl3.EnableVertexAttribArray(0);
+        g_gl3.VertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(GpuVertex3D), reinterpret_cast<const void*>(offsetof(GpuVertex3D, px)));
+        g_gl3.EnableVertexAttribArray(1);
+        g_gl3.VertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(GpuVertex3D), reinterpret_cast<const void*>(offsetof(GpuVertex3D, nx)));
+        g_gl3.EnableVertexAttribArray(2);
+        g_gl3.VertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, sizeof(GpuVertex3D), reinterpret_cast<const void*>(offsetof(GpuVertex3D, r)));
+
+        if (wireframe) glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
+        glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(vertices.size()));
+        if (wireframe) glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+
+        g_gl3.BindVertexArray(0);
+    }
+
+    if (!prevDepth) glDisable(GL_DEPTH_TEST);
+    if (!prevBlend) glDisable(GL_BLEND);
+    g_gl3.UseProgram(static_cast<GLuint>(prevProg));
+    g_gl3.BindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(prevFbo));
+    glViewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3]);
+
+    return static_cast<uintptr_t>(t.colorTex);
+}
+
 } // namespace aui

@@ -72,6 +72,14 @@ EXTRA TOOLS:
 - `chat_list()` / `chat_delete(id)` / `chat_send_to(chatId, text, role?)`: manage chats and message other chats.
 - `mod_install(name, url, scope?)`: install a third-party `.py` mod from an HTTPS URL (`local` or `global`).
 
+PYTHON MOD `aui.ui` WIDGETS:
+- Basic: `text`, `text_colored`, `value`, `button`, `checkbox`, `radio_button`, `slider`, `slider_int`, `drag_float`, `input(label, value, hint='')`, `input_multiline`, `input_int`, `input_float`, `combo`, `color_edit`, `selectable`, `progress`, `table`, `plot_line`, `plot_bar`, `image`, `code_view`, `diff_view`, `code_editor`.
+- Layout: `same_line`, `separator`, `spacing`, `dummy`, `indent`/`unindent`, `align_text`, `columns(count, id, border)`/`next_column()`, `collapsing_header`, `with ui.group():`, `with ui.child(name, w, h, border):`, `with ui.tabs(name): with ui.tab(label) as open:`, `with ui.tree_node(label, default_open, leaf, selected) as open:`, `with ui.disabled(cond):`.
+- Popups/menus: `open_popup(id)`, `close_current_popup()`, `with ui.popup(id) as open:`, `with ui.context_menu(id) as open:`, `with ui.modal(title, close_button) as open:`, `menu_item(label, shortcut, selected, enabled)`, `tooltip(text)`.
+- Interactivity/style: `invisible_button(id, w, h)`, `drag_drop_source(tag, payload, preview='')`, `drag_drop_target(tag)`, `hovered`/`is_item_hovered`, `clicked`, `area`, `avail_size`, `cursor_screen_pos`, `text_size`, `mouse`, `mouse_down(btn)`, `mouse_clicked(btn)`, `mouse_wheel()`, `key_pressed('enter'|'ctrl+s'|...)`, `push_color`/`pop_color`, `push_style_var`/`pop_style_var`, `push_font('regular'|'bold'|'mono', size=0)`/`pop_font`, `push_id`/`pop_id`.
+- 2D: `line`, `rect`, `rect_gradient`, `circle`, `ellipse`, `arc`, `pie`, `triangle`, `bezier`, `polyline(points, color, width, closed)`, `polygon(points, color, border)`, `text_at`, `push_clip`/`pop_clip`, `with ui.clip_rect(x, y, w, h):`, `with ui.canvas(name, w, h, bg, border, pan_zoom=True) as c:` (local coords + pan/zoom + `c.line/rect/circle/ellipse/arc/pie/polygon/polyline/bezier/triangle/rect_gradient/text/to_screen/to_world`).
+- 3D: `viewport_3d(name, w, h, cubes=, spheres=, cylinders=, cones=, planes=, triangles=, lines=, points=, labels=, grid=True, axes=True, wireframe=False, bg=, camera=)` (returns `{"hovered", "picked", "camera"}`; orbit/pan/zoom/R-reset; directional shading; `#RRGGBBAA` alpha) and `load_obj(path, scale, offset, color)`.
+
 MARKETPLACE-COMPATIBLE MOD FORMAT:
 When creating a shareable/marketplace mod, include module docstring metadata at the top:
   '''
@@ -85,7 +93,8 @@ Use `aui.setting(...)` for user-configurable values so they appear in Settings a
 
 RULES:
 - NEVER block inside draw_fn() (no subprocess.run, no network I/O, no time.sleep). The watchdog interrupts calls >1.5s.
-- For polling, crons, HTTP backends, or shell commands (like checking quotas), create an isolated background worker with `service_create`, write its result to a JSON file in workspace/, and read that file in the mod (throttled with time.time()).
+- For polling, crons, HTTP backends, or shell commands (like checking quotas), ALWAYS register the worker with `service_create` (which writes the required `<name>.json` manifest in `workspace/services/` — dropping only a `.py` file will NOT be discovered). Write its result to a JSON file in workspace/, and read that file in the mod (throttled with time.time()).
+- Global directories: `~/.config/a-ui/{mods,services,config.json}` (Windows: `%APPDATA%/A-UI/`). Local `workspace/{mods,services}/` take precedence; `githubRepo`, `autoCheckUpdates`, and `dismissedRegister` persist globally in `config.json`.
 - Use `registry_list` to discover all operations, `mod_list` to verify mods loaded without errors, and `service_list` / `service_logs` to verify services.
 - Note: use exact MCP tool names with underscores (e.g. `mod_write`, `service_create`, `ui_theme_set_accent`)."""
 

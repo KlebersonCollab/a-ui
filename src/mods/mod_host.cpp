@@ -8,6 +8,7 @@
 #include "misc/cpp/imgui_stdlib.h"
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <csignal>
 #include <fstream>
 #include <mutex>
@@ -307,7 +308,12 @@ PyObject* NativeUiInput(PyObject*, PyObject* args) {
     if (!g_inPanel || p_PyTuple_Size(args) < 2) return p_PyUnicode_FromString("");
     const std::string label = PyToStr(p_PyTuple_GetItem(args, 0));
     std::string text = PyToStr(p_PyTuple_GetItem(args, 1));
-    ImGui::InputText(label.c_str(), &text);
+    const std::string hint = p_PyTuple_Size(args) >= 3 ? PyToStr(p_PyTuple_GetItem(args, 2)) : "";
+    if (!hint.empty()) {
+        ImGui::InputTextWithHint(label.c_str(), hint.c_str(), &text);
+    } else {
+        ImGui::InputText(label.c_str(), &text);
+    }
     return p_PyUnicode_FromString(text.c_str());
 }
 
@@ -581,7 +587,7 @@ PyObject* NativeUiImage(PyObject*, PyObject* args) {
 }
 
 PyObject* NativeUiViewport3D(PyObject*, PyObject* args) {
-    if (!g_inPanel || p_PyTuple_Size(args) < 4) return IncNone();
+    if (!g_inPanel || p_PyTuple_Size(args) < 4) return p_PyUnicode_FromString("{}");
     const std::string id = PyToStr(p_PyTuple_GetItem(args, 0));
     const float w = static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 1)));
     const float h = static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 2)));
@@ -592,8 +598,8 @@ PyObject* NativeUiViewport3D(PyObject*, PyObject* args) {
     } catch (...) {
         // Keep empty scene on invalid JSON
     }
-    DrawViewport3D(id, w, h, scene);
-    return IncNone();
+    const Json res = DrawViewport3D(id, w, h, scene);
+    return p_PyUnicode_FromString(res.dump().c_str());
 }
 
 PyObject* NativeUiTextColored(PyObject*, PyObject* args) {
@@ -747,6 +753,500 @@ PyObject* NativeUiCodeEditor(PyObject*, PyObject* args) {
     return tup;
 }
 
+// ─── Extended UI layout, popups, inputs, interactivity & style ──────────────
+
+PyObject* NativeUiBeginGroup(PyObject*, PyObject*) {
+    if (g_inPanel) ImGui::BeginGroup();
+    return IncNone();
+}
+
+PyObject* NativeUiEndGroup(PyObject*, PyObject*) {
+    if (g_inPanel) ImGui::EndGroup();
+    return IncNone();
+}
+
+PyObject* NativeUiColumns(PyObject*, PyObject* args) {
+    if (!g_inPanel || p_PyTuple_Size(args) < 1) return IncNone();
+    const int count = std::max(1, static_cast<int>(p_PyLong_AsLongLong(p_PyTuple_GetItem(args, 0))));
+    const std::string id = p_PyTuple_Size(args) >= 2 ? PyToStr(p_PyTuple_GetItem(args, 1)) : "";
+    const bool border = p_PyTuple_Size(args) >= 3 ? (p_PyLong_AsLongLong(p_PyTuple_GetItem(args, 2)) != 0) : true;
+    ImGui::Columns(count, id.empty() ? nullptr : id.c_str(), border);
+    return IncNone();
+}
+
+PyObject* NativeUiNextColumn(PyObject*, PyObject*) {
+    if (g_inPanel) ImGui::NextColumn();
+    return IncNone();
+}
+
+PyObject* NativeUiSpacing(PyObject*, PyObject*) {
+    if (g_inPanel) ImGui::Spacing();
+    return IncNone();
+}
+
+PyObject* NativeUiIndent(PyObject*, PyObject* args) {
+    if (!g_inPanel) return IncNone();
+    const float w = p_PyTuple_Size(args) >= 1 ? static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 0))) : 0.0f;
+    ImGui::Indent(w);
+    return IncNone();
+}
+
+PyObject* NativeUiUnindent(PyObject*, PyObject* args) {
+    if (!g_inPanel) return IncNone();
+    const float w = p_PyTuple_Size(args) >= 1 ? static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 0))) : 0.0f;
+    ImGui::Unindent(w);
+    return IncNone();
+}
+
+PyObject* NativeUiAlignText(PyObject*, PyObject*) {
+    if (g_inPanel) ImGui::AlignTextToFramePadding();
+    return IncNone();
+}
+
+PyObject* NativeUiCollapsingHeader(PyObject*, PyObject* args) {
+    if (!g_inPanel || p_PyTuple_Size(args) < 1) return p_PyBool_FromLong(0);
+    const std::string label = PyToStr(p_PyTuple_GetItem(args, 0));
+    const bool defaultOpen = p_PyTuple_Size(args) >= 2 ? (p_PyLong_AsLongLong(p_PyTuple_GetItem(args, 1)) != 0) : false;
+    const ImGuiTreeNodeFlags flags = defaultOpen ? ImGuiTreeNodeFlags_DefaultOpen : ImGuiTreeNodeFlags_None;
+    return p_PyBool_FromLong(ImGui::CollapsingHeader(label.c_str(), flags) ? 1 : 0);
+}
+
+PyObject* NativeUiTreeNode(PyObject*, PyObject* args) {
+    if (!g_inPanel || p_PyTuple_Size(args) < 1) return p_PyBool_FromLong(0);
+    const std::string label = PyToStr(p_PyTuple_GetItem(args, 0));
+    const bool defaultOpen = p_PyTuple_Size(args) >= 2 ? (p_PyLong_AsLongLong(p_PyTuple_GetItem(args, 1)) != 0) : false;
+    const bool leaf = p_PyTuple_Size(args) >= 3 ? (p_PyLong_AsLongLong(p_PyTuple_GetItem(args, 2)) != 0) : false;
+    const bool selected = p_PyTuple_Size(args) >= 4 ? (p_PyLong_AsLongLong(p_PyTuple_GetItem(args, 3)) != 0) : false;
+    ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_OpenOnDoubleClick | ImGuiTreeNodeFlags_SpanAvailWidth;
+    if (defaultOpen) flags |= ImGuiTreeNodeFlags_DefaultOpen;
+    if (leaf) flags |= ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen;
+    if (selected) flags |= ImGuiTreeNodeFlags_Selected;
+    const bool open = ImGui::TreeNodeEx(label.c_str(), flags);
+    if (leaf) return p_PyBool_FromLong(0);
+    return p_PyBool_FromLong(open ? 1 : 0);
+}
+
+PyObject* NativeUiTreePop(PyObject*, PyObject*) {
+    if (g_inPanel) ImGui::TreePop();
+    return IncNone();
+}
+
+PyObject* NativeUiBeginDisabled(PyObject*, PyObject* args) {
+    if (!g_inPanel) return IncNone();
+    const bool cond = p_PyTuple_Size(args) >= 1 ? (p_PyLong_AsLongLong(p_PyTuple_GetItem(args, 0)) != 0) : true;
+    ImGui::BeginDisabled(cond);
+    return IncNone();
+}
+
+PyObject* NativeUiEndDisabled(PyObject*, PyObject*) {
+    if (g_inPanel) ImGui::EndDisabled();
+    return IncNone();
+}
+
+PyObject* NativeUiOpenPopup(PyObject*, PyObject* args) {
+    if (!g_inPanel || p_PyTuple_Size(args) < 1) return IncNone();
+    const std::string id = PyToStr(p_PyTuple_GetItem(args, 0));
+    ImGui::OpenPopup(id.c_str());
+    return IncNone();
+}
+
+PyObject* NativeUiClosePopup(PyObject*, PyObject*) {
+    if (g_inPanel) ImGui::CloseCurrentPopup();
+    return IncNone();
+}
+
+PyObject* NativeUiBeginPopup(PyObject*, PyObject* args) {
+    if (!g_inPanel || p_PyTuple_Size(args) < 1) return p_PyBool_FromLong(0);
+    const std::string id = PyToStr(p_PyTuple_GetItem(args, 0));
+    return p_PyBool_FromLong(ImGui::BeginPopup(id.c_str()) ? 1 : 0);
+}
+
+PyObject* NativeUiBeginContextMenu(PyObject*, PyObject* args) {
+    if (!g_inPanel) return p_PyBool_FromLong(0);
+    const std::string id = p_PyTuple_Size(args) >= 1 ? PyToStr(p_PyTuple_GetItem(args, 0)) : "";
+    return p_PyBool_FromLong(ImGui::BeginPopupContextItem(id.empty() ? nullptr : id.c_str()) ? 1 : 0);
+}
+
+PyObject* NativeUiBeginModal(PyObject*, PyObject* args) {
+    if (!g_inPanel || p_PyTuple_Size(args) < 1) return p_PyBool_FromLong(0);
+    const std::string title = PyToStr(p_PyTuple_GetItem(args, 0));
+    const bool hasClose = p_PyTuple_Size(args) >= 2 ? (p_PyLong_AsLongLong(p_PyTuple_GetItem(args, 1)) != 0) : false;
+    bool open = true;
+    const bool shown = ImGui::BeginPopupModal(title.c_str(), hasClose ? &open : nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+    if (shown && hasClose && !open) {
+        ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+        return p_PyBool_FromLong(0);
+    }
+    return p_PyBool_FromLong(shown ? 1 : 0);
+}
+
+PyObject* NativeUiEndPopup(PyObject*, PyObject*) {
+    if (g_inPanel) ImGui::EndPopup();
+    return IncNone();
+}
+
+PyObject* NativeUiMenuItem(PyObject*, PyObject* args) {
+    if (!g_inPanel || p_PyTuple_Size(args) < 1) return p_PyBool_FromLong(0);
+    const std::string label = PyToStr(p_PyTuple_GetItem(args, 0));
+    const std::string shortcut = p_PyTuple_Size(args) >= 2 ? PyToStr(p_PyTuple_GetItem(args, 1)) : "";
+    const bool selected = p_PyTuple_Size(args) >= 3 ? (p_PyLong_AsLongLong(p_PyTuple_GetItem(args, 2)) != 0) : false;
+    const bool enabled = p_PyTuple_Size(args) >= 4 ? (p_PyLong_AsLongLong(p_PyTuple_GetItem(args, 3)) != 0) : true;
+    return p_PyBool_FromLong(ImGui::MenuItem(label.c_str(), shortcut.empty() ? nullptr : shortcut.c_str(), selected, enabled) ? 1 : 0);
+}
+
+PyObject* NativeUiInputMultiline(PyObject*, PyObject* args) {
+    if (!g_inPanel || p_PyTuple_Size(args) < 2) return p_PyUnicode_FromString("");
+    const std::string label = PyToStr(p_PyTuple_GetItem(args, 0));
+    std::string text = PyToStr(p_PyTuple_GetItem(args, 1));
+    const float w = p_PyTuple_Size(args) >= 3 ? static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 2))) : 0.0f;
+    const float h = p_PyTuple_Size(args) >= 4 ? static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 3))) : 100.0f;
+    ImGui::InputTextMultiline(label.c_str(), &text, ImVec2(w, h));
+    return p_PyUnicode_FromString(text.c_str());
+}
+
+PyObject* NativeUiInputInt(PyObject*, PyObject* args) {
+    if (!g_inPanel || p_PyTuple_Size(args) < 2) return p_PyLong_FromLongLong(0);
+    const std::string label = PyToStr(p_PyTuple_GetItem(args, 0));
+    int val = static_cast<int>(p_PyLong_AsLongLong(p_PyTuple_GetItem(args, 1)));
+    const int step = p_PyTuple_Size(args) >= 3 ? static_cast<int>(p_PyLong_AsLongLong(p_PyTuple_GetItem(args, 2))) : 1;
+    ImGui::InputInt(label.c_str(), &val, step);
+    return p_PyLong_FromLongLong(static_cast<long long>(val));
+}
+
+PyObject* NativeUiInputFloat(PyObject*, PyObject* args) {
+    if (!g_inPanel || p_PyTuple_Size(args) < 2) return p_PyFloat_FromDouble(0.0);
+    const std::string label = PyToStr(p_PyTuple_GetItem(args, 0));
+    float val = static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 1)));
+    const float step = p_PyTuple_Size(args) >= 3 ? static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 2))) : 0.0f;
+    ImGui::InputFloat(label.c_str(), &val, step);
+    return p_PyFloat_FromDouble(static_cast<double>(val));
+}
+
+PyObject* NativeUiSliderInt(PyObject*, PyObject* args) {
+    if (!g_inPanel || p_PyTuple_Size(args) < 4) return p_PyLong_FromLongLong(0);
+    const std::string label = PyToStr(p_PyTuple_GetItem(args, 0));
+    int val = static_cast<int>(p_PyLong_AsLongLong(p_PyTuple_GetItem(args, 1)));
+    const int minV = static_cast<int>(p_PyLong_AsLongLong(p_PyTuple_GetItem(args, 2)));
+    const int maxV = static_cast<int>(p_PyLong_AsLongLong(p_PyTuple_GetItem(args, 3)));
+    ImGui::SliderInt(label.c_str(), &val, minV, maxV);
+    return p_PyLong_FromLongLong(static_cast<long long>(val));
+}
+
+PyObject* NativeUiDragFloat(PyObject*, PyObject* args) {
+    if (!g_inPanel || p_PyTuple_Size(args) < 2) return p_PyFloat_FromDouble(0.0);
+    const std::string label = PyToStr(p_PyTuple_GetItem(args, 0));
+    float val = static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 1)));
+    const float speed = p_PyTuple_Size(args) >= 3 ? static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 2))) : 0.1f;
+    const float minV = p_PyTuple_Size(args) >= 4 ? static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 3))) : 0.0f;
+    const float maxV = p_PyTuple_Size(args) >= 5 ? static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 4))) : 0.0f;
+    ImGui::DragFloat(label.c_str(), &val, speed, minV, maxV);
+    return p_PyFloat_FromDouble(static_cast<double>(val));
+}
+
+PyObject* NativeUiColorEdit(PyObject*, PyObject* args) {
+    if (!g_inPanel || p_PyTuple_Size(args) < 2) return p_PyUnicode_FromString("#ffffff");
+    const std::string label = PyToStr(p_PyTuple_GetItem(args, 0));
+    const std::string hex = PyToStr(p_PyTuple_GetItem(args, 1));
+    const bool hasAlpha = (hex.size() == 9 && hex[0] == '#');
+    ImVec4 col = ImGui::ColorConvertU32ToFloat4(ParseModColor(hex));
+    float arr[4] = {col.x, col.y, col.z, col.w};
+    if (hasAlpha) {
+        ImGui::ColorEdit4(label.c_str(), arr);
+    } else {
+        ImGui::ColorEdit3(label.c_str(), arr);
+    }
+    char out[12] = {};
+    const auto toByte = [](float v) { return static_cast<unsigned int>(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f); };
+    if (hasAlpha) {
+        std::snprintf(out, sizeof(out), "#%02x%02x%02x%02x", toByte(arr[0]), toByte(arr[1]), toByte(arr[2]), toByte(arr[3]));
+    } else {
+        std::snprintf(out, sizeof(out), "#%02x%02x%02x", toByte(arr[0]), toByte(arr[1]), toByte(arr[2]));
+    }
+    return p_PyUnicode_FromString(out);
+}
+
+PyObject* NativeUiRadioButton(PyObject*, PyObject* args) {
+    if (!g_inPanel || p_PyTuple_Size(args) < 2) return p_PyBool_FromLong(0);
+    const std::string label = PyToStr(p_PyTuple_GetItem(args, 0));
+    const bool active = p_PyLong_AsLongLong(p_PyTuple_GetItem(args, 1)) != 0;
+    return p_PyBool_FromLong(ImGui::RadioButton(label.c_str(), active) ? 1 : 0);
+}
+
+PyObject* NativeUiInvisibleButton(PyObject*, PyObject* args) {
+    if (!g_inPanel || p_PyTuple_Size(args) < 3) return p_PyBool_FromLong(0);
+    const std::string id = PyToStr(p_PyTuple_GetItem(args, 0));
+    const float w = static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 1)));
+    const float h = static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 2)));
+    return p_PyBool_FromLong(ImGui::InvisibleButton(id.c_str(), ImVec2(w, h)) ? 1 : 0);
+}
+
+PyObject* NativeUiMouseDown(PyObject*, PyObject* args) {
+    const int btn = p_PyTuple_Size(args) >= 1 ? static_cast<int>(p_PyLong_AsLongLong(p_PyTuple_GetItem(args, 0))) : 0;
+    return p_PyBool_FromLong(ImGui::IsMouseDown(std::clamp(btn, 0, 4)) ? 1 : 0);
+}
+
+PyObject* NativeUiMouseClicked(PyObject*, PyObject* args) {
+    const int btn = p_PyTuple_Size(args) >= 1 ? static_cast<int>(p_PyLong_AsLongLong(p_PyTuple_GetItem(args, 0))) : 0;
+    return p_PyBool_FromLong(ImGui::IsMouseClicked(std::clamp(btn, 0, 4)) ? 1 : 0);
+}
+
+PyObject* NativeUiMouseWheel(PyObject*, PyObject*) {
+    return p_PyFloat_FromDouble(static_cast<double>(ImGui::GetIO().MouseWheel));
+}
+
+ImGuiKey ParseModKey(const std::string& name) {
+    if (name == "enter" || name == "return") return ImGuiKey_Enter;
+    if (name == "escape" || name == "esc") return ImGuiKey_Escape;
+    if (name == "tab") return ImGuiKey_Tab;
+    if (name == "space") return ImGuiKey_Space;
+    if (name == "backspace") return ImGuiKey_Backspace;
+    if (name == "delete" || name == "del") return ImGuiKey_Delete;
+    if (name == "up") return ImGuiKey_UpArrow;
+    if (name == "down") return ImGuiKey_DownArrow;
+    if (name == "left") return ImGuiKey_LeftArrow;
+    if (name == "right") return ImGuiKey_RightArrow;
+    if (name == "home") return ImGuiKey_Home;
+    if (name == "end") return ImGuiKey_End;
+    if (name == "page_up") return ImGuiKey_PageUp;
+    if (name == "page_down") return ImGuiKey_PageDown;
+    if (name.size() == 1) {
+        const char c = name[0];
+        if (c >= 'a' && c <= 'z') return static_cast<ImGuiKey>(ImGuiKey_A + (c - 'a'));
+        if (c >= 'A' && c <= 'Z') return static_cast<ImGuiKey>(ImGuiKey_A + (c - 'A'));
+        if (c >= '0' && c <= '9') return static_cast<ImGuiKey>(ImGuiKey_0 + (c - '0'));
+    }
+    return ImGuiKey_None;
+}
+
+PyObject* NativeUiKeyPressed(PyObject*, PyObject* args) {
+    if (!g_inPanel || p_PyTuple_Size(args) < 1) return p_PyBool_FromLong(0);
+    std::string raw = PyToStr(p_PyTuple_GetItem(args, 0));
+    std::transform(raw.begin(), raw.end(), raw.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    bool needCtrl = false, needShift = false, needAlt = false;
+    while (true) {
+        if (raw.starts_with("ctrl+")) { needCtrl = true; raw.erase(0, 5); }
+        else if (raw.starts_with("shift+")) { needShift = true; raw.erase(0, 6); }
+        else if (raw.starts_with("alt+")) { needAlt = true; raw.erase(0, 4); }
+        else break;
+    }
+    const ImGuiKey key = ParseModKey(raw);
+    if (key == ImGuiKey_None) return p_PyBool_FromLong(0);
+    const ImGuiIO& io = ImGui::GetIO();
+    if (needCtrl && !io.KeyCtrl) return p_PyBool_FromLong(0);
+    if (needShift && !io.KeyShift) return p_PyBool_FromLong(0);
+    if (needAlt && !io.KeyAlt) return p_PyBool_FromLong(0);
+    return p_PyBool_FromLong(ImGui::IsKeyPressed(key) ? 1 : 0);
+}
+
+PyObject* NativeUiPushStyleVar(PyObject*, PyObject* args) {
+    if (!g_inPanel || p_PyTuple_Size(args) < 2) return p_PyBool_FromLong(0);
+    const std::string name = PyToStr(p_PyTuple_GetItem(args, 0));
+    const float v1 = static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 1)));
+    const bool hasV2 = p_PyTuple_Size(args) >= 3 && p_PyTuple_GetItem(args, 2) != p_None;
+    const float v2 = hasV2 ? static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 2))) : v1;
+    if (name == "window_padding") { ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(v1, v2)); return p_PyBool_FromLong(1); }
+    if (name == "frame_padding") { ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(v1, v2)); return p_PyBool_FromLong(1); }
+    if (name == "item_spacing") { ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(v1, v2)); return p_PyBool_FromLong(1); }
+    if (name == "window_rounding") { ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, v1); return p_PyBool_FromLong(1); }
+    if (name == "frame_rounding") { ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, v1); return p_PyBool_FromLong(1); }
+    if (name == "child_rounding") { ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, v1); return p_PyBool_FromLong(1); }
+    if (name == "popup_rounding") { ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, v1); return p_PyBool_FromLong(1); }
+    if (name == "grab_rounding") { ImGui::PushStyleVar(ImGuiStyleVar_GrabRounding, v1); return p_PyBool_FromLong(1); }
+    if (name == "tab_rounding") { ImGui::PushStyleVar(ImGuiStyleVar_TabRounding, v1); return p_PyBool_FromLong(1); }
+    if (name == "frame_border") { ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, v1); return p_PyBool_FromLong(1); }
+    if (name == "child_border") { ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, v1); return p_PyBool_FromLong(1); }
+    if (name == "window_border") { ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, v1); return p_PyBool_FromLong(1); }
+    return p_PyBool_FromLong(0);
+}
+
+PyObject* NativeUiPopStyleVar(PyObject*, PyObject* args) {
+    if (!g_inPanel) return IncNone();
+    const int count = p_PyTuple_Size(args) >= 1 ? static_cast<int>(p_PyLong_AsLongLong(p_PyTuple_GetItem(args, 0))) : 1;
+    if (count > 0) ImGui::PopStyleVar(count);
+    return IncNone();
+}
+
+PyObject* NativeUiPushFont(PyObject*, PyObject* args) {
+    if (!g_inPanel || p_PyTuple_Size(args) < 1) return p_PyBool_FromLong(0);
+    const std::string kind = PyToStr(p_PyTuple_GetItem(args, 0));
+    const float size = p_PyTuple_Size(args) >= 2 ? static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 1))) : 0.0f;
+    const UiFonts& f = GetFonts();
+    ImFont* chosen = nullptr;
+    if (kind == "mono") chosen = f.mono;
+    else if (kind == "bold") chosen = f.bold;
+    else if (kind == "regular") chosen = f.regular;
+    if (!chosen && size <= 0.0f) return p_PyBool_FromLong(0);
+    ImGui::PushFont(chosen, size > 0.0f ? size : 0.0f);
+    return p_PyBool_FromLong(1);
+}
+
+PyObject* NativeUiDragDropSource(PyObject*, PyObject* args) {
+    if (!g_inPanel || p_PyTuple_Size(args) < 2) return p_PyBool_FromLong(0);
+    const std::string tag = PyToStr(p_PyTuple_GetItem(args, 0));
+    const std::string payload = PyToStr(p_PyTuple_GetItem(args, 1));
+    const std::string preview = p_PyTuple_Size(args) >= 3 ? PyToStr(p_PyTuple_GetItem(args, 2)) : payload;
+    if (tag.empty()) return p_PyBool_FromLong(0);
+    bool active = false;
+    if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID)) {
+        ImGui::SetDragDropPayload(tag.c_str(), payload.c_str(), payload.size() + 1);
+        ImGui::TextUnformatted(preview.c_str());
+        ImGui::EndDragDropSource();
+        active = true;
+    }
+    return p_PyBool_FromLong(active ? 1 : 0);
+}
+
+PyObject* NativeUiDragDropTarget(PyObject*, PyObject* args) {
+    if (!g_inPanel || p_PyTuple_Size(args) < 1) return IncNone();
+    const std::string tag = PyToStr(p_PyTuple_GetItem(args, 0));
+    if (tag.empty()) return IncNone();
+    PyObject* result = nullptr;
+    if (ImGui::BeginDragDropTarget()) {
+        if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload(tag.c_str())) {
+            if (p->Data && p->DataSize > 0) {
+                result = p_PyUnicode_FromString(static_cast<const char*>(p->Data));
+            }
+        }
+        ImGui::EndDragDropTarget();
+    }
+    return result ? result : IncNone();
+}
+
+// ─── Extended 2D primitives & clip rect ─────────────────────────────────────
+
+std::vector<ImVec2> ParsePointsJson(const std::string& raw) {
+    std::vector<ImVec2> pts;
+    try {
+        const Json arr = Json::parse(raw);
+        if (arr.is_array()) {
+            for (const Json& p : arr) {
+                if (p.is_array() && p.size() >= 2 && p[0].is_number() && p[1].is_number()) {
+                    pts.emplace_back(p[0].get<float>(), p[1].get<float>());
+                }
+            }
+        }
+    } catch (...) {}
+    return pts;
+}
+
+PyObject* NativeUiPolyline(PyObject*, PyObject* args) {
+    if (!g_inPanel || p_PyTuple_Size(args) < 4) return IncNone();
+    const std::vector<ImVec2> pts = ParsePointsJson(PyToStr(p_PyTuple_GetItem(args, 0)));
+    if (pts.size() < 2) return IncNone();
+    const unsigned int col = ParseModColor(PyToStr(p_PyTuple_GetItem(args, 1)));
+    const float width = static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 2)));
+    const bool closed = p_PyLong_AsLongLong(p_PyTuple_GetItem(args, 3)) != 0;
+    ImGui::GetWindowDrawList()->AddPolyline(pts.data(), static_cast<int>(pts.size()), col, closed ? ImDrawFlags_Closed : ImDrawFlags_None, width);
+    return IncNone();
+}
+
+PyObject* NativeUiPolygon(PyObject*, PyObject* args) {
+    if (!g_inPanel || p_PyTuple_Size(args) < 3) return IncNone();
+    const std::vector<ImVec2> pts = ParsePointsJson(PyToStr(p_PyTuple_GetItem(args, 0)));
+    if (pts.size() < 3) return IncNone();
+    const unsigned int col = ParseModColor(PyToStr(p_PyTuple_GetItem(args, 1)));
+    const float border = static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 2)));
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (border > 0.0f) dl->AddPolyline(pts.data(), static_cast<int>(pts.size()), col, ImDrawFlags_Closed, border);
+    else dl->AddConvexPolyFilled(pts.data(), static_cast<int>(pts.size()), col);
+    return IncNone();
+}
+
+PyObject* NativeUiEllipse(PyObject*, PyObject* args) {
+    if (!g_inPanel || p_PyTuple_Size(args) < 6) return IncNone();
+    const float x = static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 0)));
+    const float y = static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 1)));
+    const float rx = static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 2)));
+    const float ry = static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 3)));
+    const unsigned int col = ParseModColor(PyToStr(p_PyTuple_GetItem(args, 4)));
+    const float border = static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 5)));
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (border > 0.0f) dl->AddEllipse(ImVec2(x, y), ImVec2(rx, ry), col, 0.0f, 0, border);
+    else dl->AddEllipseFilled(ImVec2(x, y), ImVec2(rx, ry), col, 0.0f, 0);
+    return IncNone();
+}
+
+PyObject* NativeUiArc(PyObject*, PyObject* args) {
+    if (!g_inPanel || p_PyTuple_Size(args) < 8) return IncNone();
+    const float x = static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 0)));
+    const float y = static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 1)));
+    const float r = static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 2)));
+    const float a0 = static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 3)));
+    const float a1 = static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 4)));
+    const unsigned int col = ParseModColor(PyToStr(p_PyTuple_GetItem(args, 5)));
+    const float width = static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 6)));
+    const int segments = std::max(3, static_cast<int>(p_PyLong_AsLongLong(p_PyTuple_GetItem(args, 7))));
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->PathArcTo(ImVec2(x, y), r, a0, a1, segments);
+    dl->PathStroke(col, ImDrawFlags_None, width);
+    return IncNone();
+}
+
+PyObject* NativeUiPie(PyObject*, PyObject* args) {
+    if (!g_inPanel || p_PyTuple_Size(args) < 8) return IncNone();
+    const float x = static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 0)));
+    const float y = static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 1)));
+    const float r = static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 2)));
+    const float a0 = static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 3)));
+    const float a1 = static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 4)));
+    const unsigned int col = ParseModColor(PyToStr(p_PyTuple_GetItem(args, 5)));
+    const float border = static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 6)));
+    const int segments = std::max(3, static_cast<int>(p_PyLong_AsLongLong(p_PyTuple_GetItem(args, 7))));
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->PathLineTo(ImVec2(x, y));
+    dl->PathArcTo(ImVec2(x, y), r, a0, a1, segments);
+    if (border > 0.0f) dl->PathStroke(col, ImDrawFlags_Closed, border);
+    else dl->PathFillConvex(col);
+    return IncNone();
+}
+
+PyObject* NativeUiRectGradient(PyObject*, PyObject* args) {
+    if (!g_inPanel || p_PyTuple_Size(args) < 8) return IncNone();
+    const float x = static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 0)));
+    const float y = static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 1)));
+    const float w = static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 2)));
+    const float h = static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 3)));
+    const unsigned int cTL = ParseModColor(PyToStr(p_PyTuple_GetItem(args, 4)));
+    const unsigned int cTR = ParseModColor(PyToStr(p_PyTuple_GetItem(args, 5)));
+    const unsigned int cBR = ParseModColor(PyToStr(p_PyTuple_GetItem(args, 6)));
+    const unsigned int cBL = ParseModColor(PyToStr(p_PyTuple_GetItem(args, 7)));
+    ImGui::GetWindowDrawList()->AddRectFilledMultiColor(ImVec2(x, y), ImVec2(x + w, y + h), cTL, cTR, cBR, cBL);
+    return IncNone();
+}
+
+PyObject* NativeUiPushClip(PyObject*, PyObject* args) {
+    if (!g_inPanel || p_PyTuple_Size(args) < 4) return IncNone();
+    const float x = static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 0)));
+    const float y = static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 1)));
+    const float w = static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 2)));
+    const float h = static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 3)));
+    ImGui::GetWindowDrawList()->PushClipRect(ImVec2(x, y), ImVec2(x + w, y + h), true);
+    return IncNone();
+}
+
+PyObject* NativeUiPopClip(PyObject*, PyObject*) {
+    if (g_inPanel) ImGui::GetWindowDrawList()->PopClipRect();
+    return IncNone();
+}
+
+PyObject* NativeUiPopFont(PyObject*, PyObject*) {
+    if (g_inPanel) ImGui::PopFont();
+    return IncNone();
+}
+
+PyObject* NativeUiPushId(PyObject*, PyObject* args) {
+    if (!g_inPanel || p_PyTuple_Size(args) < 1) return IncNone();
+    const std::string id = PyToStr(p_PyTuple_GetItem(args, 0));
+    ImGui::PushID(id.c_str());
+    return IncNone();
+}
+
+PyObject* NativeUiPopId(PyObject*, PyObject*) {
+    if (g_inPanel) ImGui::PopID();
+    return IncNone();
+}
+
 PyMethodDef g_nativeMethods[] = {
     {"panel", NativePanel, kPyMethVarArgs, nullptr},
     {"command", NativeCommand, kPyMethVarArgs, nullptr},
@@ -798,6 +1298,54 @@ PyMethodDef g_nativeMethods[] = {
     {"ui_end_tabs", NativeUiEndTabs, kPyMethVarArgs, nullptr},
     {"ui_begin_tab", NativeUiBeginTab, kPyMethVarArgs, nullptr},
     {"ui_end_tab", NativeUiEndTab, kPyMethVarArgs, nullptr},
+    {"ui_begin_group", NativeUiBeginGroup, kPyMethVarArgs, nullptr},
+    {"ui_end_group", NativeUiEndGroup, kPyMethVarArgs, nullptr},
+    {"ui_columns", NativeUiColumns, kPyMethVarArgs, nullptr},
+    {"ui_next_column", NativeUiNextColumn, kPyMethVarArgs, nullptr},
+    {"ui_spacing", NativeUiSpacing, kPyMethVarArgs, nullptr},
+    {"ui_indent", NativeUiIndent, kPyMethVarArgs, nullptr},
+    {"ui_unindent", NativeUiUnindent, kPyMethVarArgs, nullptr},
+    {"ui_align_text", NativeUiAlignText, kPyMethVarArgs, nullptr},
+    {"ui_collapsing_header", NativeUiCollapsingHeader, kPyMethVarArgs, nullptr},
+    {"ui_tree_node", NativeUiTreeNode, kPyMethVarArgs, nullptr},
+    {"ui_tree_pop", NativeUiTreePop, kPyMethVarArgs, nullptr},
+    {"ui_begin_disabled", NativeUiBeginDisabled, kPyMethVarArgs, nullptr},
+    {"ui_end_disabled", NativeUiEndDisabled, kPyMethVarArgs, nullptr},
+    {"ui_open_popup", NativeUiOpenPopup, kPyMethVarArgs, nullptr},
+    {"ui_close_popup", NativeUiClosePopup, kPyMethVarArgs, nullptr},
+    {"ui_begin_popup", NativeUiBeginPopup, kPyMethVarArgs, nullptr},
+    {"ui_begin_context_menu", NativeUiBeginContextMenu, kPyMethVarArgs, nullptr},
+    {"ui_begin_modal", NativeUiBeginModal, kPyMethVarArgs, nullptr},
+    {"ui_end_popup", NativeUiEndPopup, kPyMethVarArgs, nullptr},
+    {"ui_menu_item", NativeUiMenuItem, kPyMethVarArgs, nullptr},
+    {"ui_input_multiline", NativeUiInputMultiline, kPyMethVarArgs, nullptr},
+    {"ui_input_int", NativeUiInputInt, kPyMethVarArgs, nullptr},
+    {"ui_input_float", NativeUiInputFloat, kPyMethVarArgs, nullptr},
+    {"ui_slider_int", NativeUiSliderInt, kPyMethVarArgs, nullptr},
+    {"ui_drag_float", NativeUiDragFloat, kPyMethVarArgs, nullptr},
+    {"ui_color_edit", NativeUiColorEdit, kPyMethVarArgs, nullptr},
+    {"ui_radio_button", NativeUiRadioButton, kPyMethVarArgs, nullptr},
+    {"ui_invisible_button", NativeUiInvisibleButton, kPyMethVarArgs, nullptr},
+    {"ui_mouse_down", NativeUiMouseDown, kPyMethVarArgs, nullptr},
+    {"ui_mouse_clicked", NativeUiMouseClicked, kPyMethVarArgs, nullptr},
+    {"ui_mouse_wheel", NativeUiMouseWheel, kPyMethVarArgs, nullptr},
+    {"ui_key_pressed", NativeUiKeyPressed, kPyMethVarArgs, nullptr},
+    {"ui_push_style_var", NativeUiPushStyleVar, kPyMethVarArgs, nullptr},
+    {"ui_pop_style_var", NativeUiPopStyleVar, kPyMethVarArgs, nullptr},
+    {"ui_push_font", NativeUiPushFont, kPyMethVarArgs, nullptr},
+    {"ui_pop_font", NativeUiPopFont, kPyMethVarArgs, nullptr},
+    {"ui_push_id", NativeUiPushId, kPyMethVarArgs, nullptr},
+    {"ui_pop_id", NativeUiPopId, kPyMethVarArgs, nullptr},
+    {"ui_drag_drop_source", NativeUiDragDropSource, kPyMethVarArgs, nullptr},
+    {"ui_drag_drop_target", NativeUiDragDropTarget, kPyMethVarArgs, nullptr},
+    {"ui_polyline", NativeUiPolyline, kPyMethVarArgs, nullptr},
+    {"ui_polygon", NativeUiPolygon, kPyMethVarArgs, nullptr},
+    {"ui_ellipse", NativeUiEllipse, kPyMethVarArgs, nullptr},
+    {"ui_arc", NativeUiArc, kPyMethVarArgs, nullptr},
+    {"ui_pie", NativeUiPie, kPyMethVarArgs, nullptr},
+    {"ui_rect_gradient", NativeUiRectGradient, kPyMethVarArgs, nullptr},
+    {"ui_push_clip", NativeUiPushClip, kPyMethVarArgs, nullptr},
+    {"ui_pop_clip", NativeUiPopClip, kPyMethVarArgs, nullptr},
 };
 
 std::filesystem::path g_runtimeDir;

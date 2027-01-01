@@ -52,4 +52,21 @@ uintptr_t LoadGpuTexture(const std::filesystem::path& imagePath, int& outW, int&
 /// Loads (and caches) encoded image bytes as a GPU OpenGL texture ID (for chat thumbnails).
 uintptr_t LoadGpuTextureFromMemory(const std::string& key, const std::vector<uint8_t>& bytes, int& outW, int& outH);
 
+struct GpuVertex3D {
+    float px = 0.0f, py = 0.0f, pz = 0.0f;
+    float nx = 0.0f, ny = 1.0f, nz = 0.0f;
+    float r = 1.0f, g = 1.0f, b = 1.0f, a = 1.0f;
+};
+
+/// Renders 3D triangle vertices into an offscreen OpenGL 3 FBO with a 24-bit Z-buffer
+/// and GLSL directional lighting. Returns the texture ID (0 if unavailable).
+uintptr_t RenderViewport3DFbo(const std::string& id,
+                              int width,
+                              int height,
+                              const float mvp[16],
+                              const float lightDir[3],
+                              const float bg[4],
+                              const std::vector<GpuVertex3D>& vertices,
+                              bool wireframe);
+
 } // namespace aui
