@@ -70,6 +70,8 @@ private:
     void DrawCommandPalette();
     void DrawSettingsPanel();
     void DrawTerminalPanel();
+    void DrawRegisterOffer();
+    bool IsRegisteredOnSystem() const;
     void StartTerminalShell();
     void SendTerminalCommand(const std::string& cmd);
     void ConnectActiveProvider();
@@ -110,6 +112,8 @@ private:
     bool m_showPalette = false;
     bool m_showSettings = false;
     bool m_showTerminal = false;
+    bool m_showRegisterOffer = false;
+    bool m_dismissedRegisterForever = false;
     bool m_updateAvailable = false;
     bool m_restartRequested = false;
     std::filesystem::file_time_type m_startedExeTime{};

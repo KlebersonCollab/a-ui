@@ -53,6 +53,9 @@ App::App(RuntimeOptions options) : m_options(std::move(options)) {
     RegisterCoreOperations();
     LoadState();
     LoadCustomProviders();
+    if (!m_dismissedRegisterForever && !IsRegisteredOnSystem()) {
+        m_showRegisterOffer = true;
+    }
     if (!m_options.exePath.empty()) {
         std::error_code tec;
         m_startedExeTime = std::filesystem::last_write_time(m_options.exePath, tec);
@@ -318,6 +321,7 @@ void App::LoadState() {
         if (s.contains("githubRepo") && s["githubRepo"].is_string()) {
             m_githubRepo = s["githubRepo"].get<std::string>();
         }
+        m_dismissedRegisterForever = s.value("dismissedRegister", false);
         m_savedBypass = s.value("bypassPermissions", false);
     } catch (...) {
         // Ignore malformed state file and fall back to defaults.
@@ -350,6 +354,7 @@ void App::SaveState() const {
         {"model", modelToSave},
         {"activeChatId", m_activeChatId},
         {"githubRepo", m_githubRepo},
+        {"dismissedRegister", m_dismissedRegisterForever},
         {"bypassPermissions", bypassToSave},
     };
     std::ofstream out(m_options.workspace / "state.json", std::ios::trunc);
@@ -1354,8 +1359,58 @@ void App::Draw(const char* gpuBackend) {
     if (m_showTerminal) DrawTerminalPanel();
     m_mods.DrawPanels();
     if (m_showPalette) DrawCommandPalette();
+    if (m_showRegisterOffer) DrawRegisterOffer();
     if (prevReg != m_showRegistry || prevSvc != m_showServices || prevMod != m_showMods || prevTerm != m_showTerminal) {
         SaveState();
+    }
+}
+
+bool App::IsRegisteredOnSystem() const {
+#if defined(_WIN32)
+    return true;
+#else
+    const char* home = std::getenv("HOME");
+    if (!home) return true;
+    std::error_code ec;
+    const std::filesystem::path binLink = std::filesystem::path(home) / ".local" / "bin" / "aui";
+    const std::filesystem::path desktop = std::filesystem::path(home) / ".local" / "share" / "applications" / "aui.desktop";
+    return std::filesystem::exists(binLink, ec) && std::filesystem::exists(desktop, ec);
+#endif
+}
+
+void App::DrawRegisterOffer() {
+    ImGui::OpenPopup("Register A-UI");
+    ImVec2 center = ImGui::GetMainViewport()->GetCenter();
+    ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(420.0f, 165.0f), ImGuiCond_Appearing);
+    if (ImGui::BeginPopupModal("Register A-UI", &m_showRegisterOffer, ImGuiWindowFlags_NoResize)) {
+        ImGui::TextWrapped("A-UI is not registered on this system yet. Register now to add the `aui` command to your terminal and the app icon to your launcher?");
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::Spacing();
+        if (ImGui::Button("Register now")) {
+            if (!m_options.exePath.empty()) {
+                const std::string cmd = "\"" + m_options.exePath.string() + "\" --register";
+                const int rc = std::system(cmd.c_str());
+                m_messages.push_back({"system", rc == 0 ? "A-UI registered successfully (`aui` command + desktop icon)." : "Registration failed."});
+                m_scrollToBottom = true;
+            }
+            m_showRegisterOffer = false;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Not now")) {
+            m_showRegisterOffer = false;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Don't ask again")) {
+            m_dismissedRegisterForever = true;
+            m_showRegisterOffer = false;
+            SaveState();
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
     }
 }
 
