@@ -2,6 +2,14 @@
 
 All notable changes to A-UI are documented here.
 
+## [v0.2.10] - 2027-01-01
+- feat(ui): add VS Code-style shell with vector Activity Bar, collapsible persistent Sidebar (`Ctrl+B`, Chats/Mods/Services/Registry with right-click delete), and Status Bar
+- feat(ui): add unified borderless window (`SDL_WINDOW_BORDERLESS` + `SDL_SetWindowHitTest` drag/resize + custom minimize/maximize/close buttons)
+- feat(ui): redesign top menu bar with centered Command Center (`Ctrl+K`) pill, zero redundancy (`A-UI View Workspace`), and clean title-only bar for standalone apps
+- feat(chat): redesign Chat in Claude Code / VS Code style with borderless airy assistant replies, unified rounded composer card, responsive `Provider`/`Model`/`Mode` selector pills, and removed redundant GPU status footer
+- feat(pack): add `showSidebar` option to `app.json`, `Build Standalone App...` modal, `workspace.build`, and `app.status`
+- fix(ui): remove extra top gap under custom title bar, refine docking separator/preview polish, and pass `frameless` flag to `ModHost::DrawPanels()` in standalone mode
+
 ## [v0.2.9] - 2027-01-01
 - feat(win32): enable Named Pipe IPC on Windows with 64-bit safe `intptr_t` handle storage in `RemoteChannel`
 - feat(win32): auto-resolve `python3`/`python` service commands to bundled `python/runtime/python.exe` in `ServiceSupervisor`
