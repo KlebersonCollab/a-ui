@@ -156,15 +156,52 @@ void DrawInlineMarkdown(std::string_view line, const float accent[4]) {
     }
 }
 
+/// Converts common HTML tags to our Markdown subset so HTML snippets render cleanly on the GPU without a WebView.
+std::string NormalizeHtmlToMarkdown(const std::string& input) {
+    if (input.find('<') == std::string::npos) return input;
+    std::string out;
+    out.reserve(input.size());
+    size_t i = 0;
+    while (i < input.size()) {
+        if (input[i] != '<') {
+            out.push_back(input[i++]);
+            continue;
+        }
+        const size_t close = input.find('>', i + 1);
+        if (close == std::string::npos) {
+            out.push_back(input[i++]);
+            continue;
+        }
+        std::string tag = input.substr(i + 1, close - i - 1);
+        i = close + 1;
+        if (tag == "br" || tag == "br/" || tag == "br /") out += "\n";
+        else if (tag == "hr" || tag == "hr/" || tag == "hr /") out += "\n---\n";
+        else if (tag == "p" || tag == "/p" || tag == "div" || tag == "/div") out += "\n";
+        else if (tag == "b" || tag == "/b" || tag == "strong" || tag == "/strong") out += "**";
+        else if (tag == "code" || tag == "/code") out += "`";
+        else if (tag == "pre") out += "\n```\n";
+        else if (tag == "/pre") out += "\n```\n";
+        else if (tag == "h1") out += "\n# ";
+        else if (tag == "h2") out += "\n## ";
+        else if (tag == "h3") out += "\n### ";
+        else if (tag == "/h1" || tag == "/h2" || tag == "/h3") out += "\n";
+        else if (tag == "li") out += "\n- ";
+        else if (tag == "/li" || tag == "ul" || tag == "/ul" || tag == "ol" || tag == "/ol") out += "\n";
+        // Other tags (span, style, html, body, etc.) are cleanly stripped.
+    }
+    return out;
+}
+
 } // namespace
 
 void DrawMarkdown(const std::string& text, const float accent[4]) {
+    const std::string normalized = NormalizeHtmlToMarkdown(text);
     const UiFonts& fonts = GetFonts();
     const ImVec4 accentCol(accent[0], accent[1], accent[2], 1.0f);
     const ImVec4 codePanel(0.06f, 0.063f, 0.07f, 1.0f);
     const ImVec4 codeBorder(0.18f, 0.19f, 0.21f, 1.0f);
 
-    std::istringstream stream(text);
+    std::istringstream stream(normalized);
     std::string line;
     bool inCode = false;
     std::string codeLang;
@@ -178,20 +215,33 @@ void DrawMarkdown(const std::string& text, const float accent[4]) {
         ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 5.0f);
         ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1.0f);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 8.0f));
-        const std::string id = "##mdcode_" + std::to_string(codeBlockIndex++);
+        const int idx = codeBlockIndex++;
+        const std::string id = "##mdcode_" + std::to_string(idx);
         const float lineH = ImGui::GetTextLineHeight();
         size_t lines = 1;
         for (char c : codeBuffer) {
             if (c == '\n') ++lines;
         }
-        const float height = std::min(320.0f, static_cast<float>(lines) * lineH + (codeLang.empty() ? 18.0f : 34.0f));
+        const float height = std::min(320.0f, static_cast<float>(lines) * lineH + 40.0f);
         if (ImGui::BeginChild(id.c_str(), ImVec2(0.0f, height), ImGuiChildFlags_Borders)) {
-            if (!codeLang.empty()) {
-                ImGui::TextDisabled("%s", codeLang.c_str());
-                ImGui::Separator();
+            ImGui::TextDisabled("%s", codeLang.empty() ? "code" : codeLang.c_str());
+            ImGui::SameLine();
+            if (ImGui::SmallButton(("Copy##cb_" + std::to_string(idx)).c_str())) {
+                ImGui::SetClipboardText(codeBuffer.c_str());
             }
+            ImGui::Separator();
             if (fonts.mono) ImGui::PushFont(fonts.mono);
-            ImGui::TextUnformatted(codeBuffer.c_str());
+            // Read-only multiline input enables true mouse text selection + Ctrl+C on any snippet.
+            std::string editableCopy = codeBuffer;
+            const std::string inputId = "##code_sel_" + std::to_string(idx);
+            ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+            ImGui::InputTextMultiline(
+                inputId.c_str(),
+                const_cast<char*>(editableCopy.c_str()),
+                editableCopy.size() + 1,
+                ImVec2(-1.0f, -1.0f),
+                ImGuiInputTextFlags_ReadOnly);
+            ImGui::PopStyleColor();
             if (fonts.mono) ImGui::PopFont();
         }
         ImGui::EndChild();

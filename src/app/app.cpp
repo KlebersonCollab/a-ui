@@ -931,6 +931,103 @@ void App::RegisterCoreOperations() {
             return {{"ok", true}};
         },
     });
+
+    // ─── File explorer & Git primitives (used by UI and Python mods) ─────────
+
+    m_registry.Register({
+        "fs.list",
+        "List files and directories inside a path (defaults to workspace/).",
+        {
+            {"type", "object"},
+            {"properties", {{"path", {{"type", "string"}}}}},
+            {"additionalProperties", false},
+        },
+        OperationEffect::Reads,
+        [](App& app, const Json& params) -> Json {
+            const std::filesystem::path dir = params.value("path", app.Options().workspace.string());
+            std::error_code ec;
+            if (!std::filesystem::is_directory(dir, ec)) throw std::runtime_error("Directory not found: " + dir.string());
+            Json entries = Json::array();
+            for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+                entries.push_back({
+                    {"name", entry.path().filename().string()},
+                    {"path", entry.path().string()},
+                    {"isDir", entry.is_directory(ec)},
+                    {"size", entry.is_regular_file(ec) ? entry.file_size(ec) : 0},
+                });
+            }
+            return {{"path", dir.string()}, {"entries", std::move(entries)}};
+        },
+    });
+
+    m_registry.Register({
+        "fs.read",
+        "Read the text contents of a file (capped at 64 KB).",
+        {
+            {"type", "object"},
+            {"properties", {{"path", {{"type", "string"}}}}},
+            {"required", Json::array({"path"})},
+            {"additionalProperties", false},
+        },
+        OperationEffect::Reads,
+        [](App&, const Json& params) -> Json {
+            const std::string path = params.value("path", "");
+            std::ifstream in(path);
+            if (!in) throw std::runtime_error("Could not open file: " + path);
+            std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            if (content.size() > 65536) content.resize(65536);
+            return {{"path", path}, {"content", std::move(content)}};
+        },
+    });
+
+    m_registry.Register({
+        "git.status",
+        "Return `git status --short` for a repository path (defaults to workspace/).",
+        {
+            {"type", "object"},
+            {"properties", {{"path", {{"type", "string"}}}}},
+            {"additionalProperties", false},
+        },
+        OperationEffect::Reads,
+        [](App& app, const Json& params) -> Json {
+            const std::string dir = params.value("path", app.Options().workspace.string());
+            const std::string cmd = "git -C \"" + dir + "\" status --short 2>&1";
+            FILE* pipe = popen(cmd.c_str(), "r");
+            std::string out;
+            if (pipe) {
+                char buf[1024];
+                while (fgets(buf, sizeof(buf), pipe)) out += buf;
+                pclose(pipe);
+            }
+            return {{"path", dir}, {"output", std::move(out)}};
+        },
+    });
+
+    m_registry.Register({
+        "git.diff",
+        "Return `git diff` for a repository path (defaults to workspace/).",
+        {
+            {"type", "object"},
+            {"properties", {{"path", {{"type", "string"}}}}},
+            {"additionalProperties", false},
+        },
+        OperationEffect::Reads,
+        [](App& app, const Json& params) -> Json {
+            const std::string dir = params.value("path", app.Options().workspace.string());
+            const std::string cmd = "git -C \"" + dir + "\" diff 2>&1";
+            FILE* pipe = popen(cmd.c_str(), "r");
+            std::string out;
+            if (pipe) {
+                char buf[1024];
+                while (fgets(buf, sizeof(buf), pipe)) {
+                    out += buf;
+                    if (out.size() > 65536) break;
+                }
+                pclose(pipe);
+            }
+            return {{"path", dir}, {"diff", std::move(out)}};
+        },
+    });
 }
 
 void App::Draw(const char* gpuBackend) {
@@ -1246,6 +1343,23 @@ void App::DrawChatPanel(const char* gpuBackend) {
             if (fonts.regular) ImGui::PushFont(fonts.regular);
             if (ImGui::SmallButton("Copy")) {
                 ImGui::SetClipboardText(msg.text.c_str());
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Select")) {
+                ImGui::OpenPopup("##select_msg_popup");
+            }
+            if (ImGui::BeginPopup("##select_msg_popup")) {
+                ImGui::TextDisabled("Select any snippet and press Ctrl+C:");
+                std::string selBuf = msg.text;
+                if (fonts.mono) ImGui::PushFont(fonts.mono);
+                ImGui::InputTextMultiline(
+                    "##sel_area",
+                    const_cast<char*>(selBuf.c_str()),
+                    selBuf.size() + 1,
+                    ImVec2(560.0f, 300.0f),
+                    ImGuiInputTextFlags_ReadOnly);
+                if (fonts.mono) ImGui::PopFont();
+                ImGui::EndPopup();
             }
             if (fonts.regular) ImGui::PopFont();
         } else if (msg.role == "error") {
