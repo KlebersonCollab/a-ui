@@ -74,6 +74,16 @@ bool SpawnUpdaterProcess(const std::filesystem::path& updater,
 #endif
 }
 
+std::string TruncateUtf8(const std::string& s, size_t maxBytes) {
+    if (s.size() <= maxBytes) return s;
+    size_t n = maxBytes;
+    // Stop before any multi-byte character cut by maxBytes so UTF-8 stays valid.
+    if ((static_cast<unsigned char>(s[n]) & 0xC0) == 0x80) {
+        while (n > 0 && (static_cast<unsigned char>(s[n]) & 0xC0) == 0x80) --n;
+    }
+    return s.substr(0, n);
+}
+
 std::string Base64Encode(const std::vector<uint8_t>& data) {
     static constexpr char kTable[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     std::string out;
@@ -236,7 +246,7 @@ void App::SaveActiveChat() const {
         {"messages", std::move(msgs)},
     };
     std::ofstream out(dir / (m_activeChatId + ".json"), std::ios::trunc);
-    if (out) out << j.dump(2) << "\n";
+    if (out) out << j.dump(2, ' ', false, nlohmann::json::error_handler_t::replace) << "\n";
     m_chatsDirty = true;
 }
 
@@ -850,7 +860,7 @@ void App::HandleAgentEvent(const TimelineEvent& ev) {
         m_streamingAssistant = false;
         m_streamingThought = false;
         if (!ev.text.empty()) {
-            const std::string preview = ev.text.size() > 360 ? ev.text.substr(0, 360) + "..." : ev.text;
+            const std::string preview = ev.text.size() > 360 ? TruncateUtf8(ev.text, 360) + "..." : ev.text;
             m_messages.push_back({"tool", preview});
             m_scrollToBottom = true;
         }
@@ -2789,7 +2799,7 @@ void App::DrawChatPanel(const char* gpuBackend) {
             const std::string cid = c.value("id", "");
             const std::string title = c.value("title", cid);
             if (cid == m_activeChatId) activeListed = true;
-            const std::string tabLabel = (title.size() > 20 ? title.substr(0, 20) + "..." : title) + "##tab_" + cid;
+            const std::string tabLabel = (title.size() > 20 ? TruncateUtf8(title, 20) + "..." : title) + "##tab_" + cid;
             bool keepOpen = true;
             if (ImGui::BeginTabItem(tabLabel.c_str(), &keepOpen)) {
                 if (keepOpen && cid != m_activeChatId) LoadChat(cid);
@@ -2798,7 +2808,7 @@ void App::DrawChatPanel(const char* gpuBackend) {
             if (!keepOpen) deleteAfterLoop = cid;
         }
         if (!activeListed) {
-            const std::string curLabel = (m_activeChatTitle.empty() ? "New chat" : m_activeChatTitle.substr(0, 20)) + "##tab_" + m_activeChatId;
+            const std::string curLabel = (m_activeChatTitle.empty() ? "New chat" : TruncateUtf8(m_activeChatTitle, 20)) + "##tab_" + m_activeChatId;
             bool keepOpen = true;
             if (ImGui::BeginTabItem(curLabel.c_str(), &keepOpen)) ImGui::EndTabItem();
             if (!keepOpen) deleteAfterLoop = m_activeChatId;
@@ -2825,7 +2835,7 @@ void App::DrawChatPanel(const char* gpuBackend) {
             const bool isTool = msg.role == "tool";
             std::string preview = msg.text;
             if (const size_t nl = preview.find('\n'); nl != std::string::npos) preview.resize(nl);
-            if (preview.size() > 72) preview = preview.substr(0, 72) + "...";
+            if (preview.size() > 72) preview = TruncateUtf8(preview, 72) + "...";
             const std::string label = (isTool ? "Tool: " : "Thinking: ") + preview;
             ImGui::PushStyleColor(ImGuiCol_Text, isTool ? ImVec4(0.88f, 0.74f, 0.38f, 0.90f) : ImVec4(0.55f, 0.56f, 0.59f, 1.0f));
             if (ImGui::TreeNodeEx("##compact", ImGuiTreeNodeFlags_SpanAvailWidth, "%s", label.c_str())) {
@@ -3050,7 +3060,7 @@ void App::SubmitPrompt() {
     if (m_activeChatTitle.empty() && !prompt.empty() && !prompt.starts_with("/")) {
         std::string title = prompt;
         if (const size_t nl = title.find('\n'); nl != std::string::npos) title.resize(nl);
-        if (title.size() > 42) title = title.substr(0, 42) + "...";
+        if (title.size() > 42) title = TruncateUtf8(title, 42) + "...";
         m_activeChatTitle = title;
     }
     m_messages.push_back({"user", display, std::move(thumbKeys)});
