@@ -68,7 +68,7 @@ EXTRA TOOLS:
 - `terminal_run(command)` / `terminal_read(limit?)`: run commands and read output from the integrated Terminal.
 - `settings_get()` / `settings_set(...)`: read/update accent, githubRepo, bypassPermissions, and modSettings.
 - `panel_toggle(name, open)`: open or close any core or mod panel.
-- `fs_list(path?)` / `fs_read(path)` / `git_status(path?)` / `git_diff(path?)`: explore files and diffs.
+- `fs_list(path?)` / `fs_read(path)` / `git_status(path?)` / `git_diff(path?)` / `git_repos(path?)` / `git_push_all(path?)`: explore files, diffs, and monorepo submodules.
 - `chat_list()` / `chat_delete(id)` / `chat_send_to(chatId, text, role?)`: manage chats and message other chats.
 - `mod_install(name, url, scope?)`: install a third-party `.py` mod from an HTTPS URL (`local` or `global`).
 

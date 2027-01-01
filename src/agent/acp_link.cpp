@@ -136,7 +136,7 @@ void AcpLink::OpenSession(std::vector<TimelineEvent>& out) {
                      "For crons, quotas, polling, watchers, or backends, call `service_create` so work runs in an isolated process and write output to a JSON file read by the mod. "
                      "Use `ui_screenshot` to visually inspect your UI, `workspace_snapshot` / `workspace_rollback` for safe git backups, "
                      "`providers_detect` to discover CLIs, `event_emit` to wake mods, `terminal_run` / `terminal_read`, `settings_get` / `settings_set`, "
-                     "`panel_toggle`, `fs_list` / `fs_read`, `git_status` / `git_diff`, `chat_list` / `chat_delete` / `chat_send_to`, and `mod_install(name, url, scope)`. "
+                     "`panel_toggle`, `fs_list` / `fs_read`, `git_status` / `git_diff` / `git_repos` / `git_push_all`, `chat_list` / `chat_delete` / `chat_send_to`, and `mod_install(name, url, scope)`. "
                      "For marketplace-compatible mods, put `name`, `id`, `version`, `description`, `author` in the top docstring and use `aui.setting(...)` for config. "
                      "Always verify with `mod_list` and `service_list`."},
                 }},
