@@ -138,6 +138,24 @@ private:
     std::chrono::steady_clock::time_point m_appStartTime = std::chrono::steady_clock::now();
     bool m_autoCheckUpdates = true;
     bool m_didStartupRemoteCheck = false;
+    void ProcessAgentInputQueue();
+    void DrawAgentCursorOverlay();
+
+    struct AgentInputStep {
+        enum Kind { Move, MouseDown, MouseUp, Scroll, TypeText, KeyDown, KeyUp } kind = Move;
+        float x = 0.0f, y = 0.0f;
+        float dy = 0.0f;
+        int button = 0;
+        int key = 0;
+        bool ctrl = false, shift = false, alt = false;
+        std::string text = {};
+        bool clickRipple = false;
+    };
+    std::vector<AgentInputStep> m_inputQueue;
+    float m_agentCursorX = -100.0f;
+    float m_agentCursorY = -100.0f;
+    float m_agentClickRipple = 0.0f;
+    std::chrono::steady_clock::time_point m_lastAgentInputTime{};
     std::string m_selectedServiceLogs;
     bool m_runtimeStarted = false;
     bool m_streamingAssistant = false;

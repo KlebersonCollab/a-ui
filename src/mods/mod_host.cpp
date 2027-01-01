@@ -98,6 +98,25 @@ std::vector<ModSettingDef> g_stagingSettings;
 bool g_inPanel = false;
 std::string g_panelTitle;
 
+struct InspectedWidget {
+    std::string panel;
+    std::string kind;
+    std::string label;
+    float x = 0.0f, y = 0.0f, w = 0.0f, h = 0.0f;
+};
+std::vector<InspectedWidget> g_inspectedWidgets;
+
+void RecordWidget(const char* kind, const std::string& label) {
+    if (!g_inPanel) return;
+    const ImVec2 mn = ImGui::GetItemRectMin();
+    const ImVec2 mx = ImGui::GetItemRectMax();
+    const float w = mx.x - mn.x;
+    const float h = mx.y - mn.y;
+    if (w <= 0.0f || h <= 0.0f) return;
+    if (g_inspectedWidgets.size() >= 1024) return;
+    g_inspectedWidgets.push_back({g_panelTitle, kind, label, mn.x, mn.y, w, h});
+}
+
 // Helper to safely read/convert Python objects
 PyObject* IncNone() {
     p_Py_IncRef(p_None);
@@ -283,6 +302,7 @@ PyObject* NativeUiButton(PyObject*, PyObject* args) {
     const std::string label = PyToStr(p_PyTuple_GetItem(args, 0));
     const float width = p_PyTuple_Size(args) >= 2 ? static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 1))) : 0.0f;
     const bool pressed = ImGui::Button(label.c_str(), ImVec2(width, 0.0f));
+    RecordWidget("button", label);
     return p_PyBool_FromLong(pressed ? 1 : 0);
 }
 
@@ -291,6 +311,7 @@ PyObject* NativeUiCheckbox(PyObject*, PyObject* args) {
     const std::string label = PyToStr(p_PyTuple_GetItem(args, 0));
     bool on = p_PyLong_AsLongLong(p_PyTuple_GetItem(args, 1)) != 0;
     ImGui::Checkbox(label.c_str(), &on);
+    RecordWidget("checkbox", label);
     return p_PyBool_FromLong(on ? 1 : 0);
 }
 
@@ -301,6 +322,7 @@ PyObject* NativeUiSlider(PyObject*, PyObject* args) {
     const float minV = static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 2)));
     const float maxV = static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 3)));
     ImGui::SliderFloat(label.c_str(), &val, minV, maxV);
+    RecordWidget("slider", label);
     return p_PyFloat_FromDouble(static_cast<double>(val));
 }
 
@@ -314,6 +336,7 @@ PyObject* NativeUiInput(PyObject*, PyObject* args) {
     } else {
         ImGui::InputText(label.c_str(), &text);
     }
+    RecordWidget("input", label.empty() ? hint : label);
     return p_PyUnicode_FromString(text.c_str());
 }
 
@@ -367,6 +390,7 @@ PyObject* NativeUiCombo(PyObject*, PyObject* args) {
         }
         ImGui::EndCombo();
     }
+    RecordWidget("combo", label);
     return p_PyUnicode_FromString(chosen.c_str());
 }
 
@@ -555,7 +579,10 @@ PyObject* NativeUiEndTabs(PyObject*, PyObject*) {
 
 PyObject* NativeUiBeginTab(PyObject*, PyObject* args) {
     if (!g_inPanel || p_PyTuple_Size(args) < 1) return p_PyBool_FromLong(0);
-    return p_PyBool_FromLong(ImGui::BeginTabItem(PyToStr(p_PyTuple_GetItem(args, 0)).c_str()) ? 1 : 0);
+    const std::string label = PyToStr(p_PyTuple_GetItem(args, 0));
+    const bool open = ImGui::BeginTabItem(label.c_str());
+    RecordWidget("tab", label);
+    return p_PyBool_FromLong(open ? 1 : 0);
 }
 
 PyObject* NativeUiEndTab(PyObject*, PyObject*) {
@@ -617,6 +644,7 @@ PyObject* NativeUiSelectable(PyObject*, PyObject* args) {
     const float w = p_PyTuple_Size(args) >= 3 ? static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 2))) : 0.0f;
     const float h = p_PyTuple_Size(args) >= 4 ? static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 3))) : 0.0f;
     const bool pressed = ImGui::Selectable(label.c_str(), selected, ImGuiSelectableFlags_None, ImVec2(w, h));
+    RecordWidget("selectable", label);
     return p_PyBool_FromLong(pressed ? 1 : 0);
 }
 
@@ -1677,6 +1705,7 @@ void ModHost::Tick() {
 }
 
 void ModHost::DrawPanels() {
+    g_inspectedWidgets.clear();
     if (!m_ready || g_mods.empty()) return;
 
     p_PyEval_RestoreThread(g_mainThread);
@@ -1931,6 +1960,31 @@ Json ModHost::DescribeMods() const {
         });
     }
     return list;
+}
+
+Json ModHost::InspectWidgets(const std::string& filter) const {
+    std::string lowFilter = filter;
+    std::transform(lowFilter.begin(), lowFilter.end(), lowFilter.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    Json out = Json::array();
+    for (const InspectedWidget& w : g_inspectedWidgets) {
+        if (!lowFilter.empty()) {
+            std::string hay = w.panel + " " + w.kind + " " + w.label;
+            std::transform(hay.begin(), hay.end(), hay.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (hay.find(lowFilter) == std::string::npos) continue;
+        }
+        out.push_back({
+            {"panel", w.panel},
+            {"kind", w.kind},
+            {"label", w.label},
+            {"x", w.x},
+            {"y", w.y},
+            {"w", w.w},
+            {"h", w.h},
+            {"cx", w.x + w.w * 0.5f},
+            {"cy", w.y + w.h * 0.5f},
+        });
+    }
+    return out;
 }
 
 } // namespace aui

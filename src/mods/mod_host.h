@@ -74,6 +74,8 @@ public:
     bool RemoveMod(const std::string& name, std::string& error);
 
     Json DescribeMods() const;
+    /// Returns live screen rects of widgets drawn by Python mods during the last frame (`ui.inspect`).
+    Json InspectWidgets(const std::string& filter = "") const;
     const std::string& LoadError() const { return m_loadError; }
 
 private:

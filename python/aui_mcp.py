@@ -71,6 +71,8 @@ EXTRA TOOLS:
 - `fs_list(path?)` / `fs_read(path)` / `git_status(path?)` / `git_diff(path?)` / `git_repos(path?)` / `git_push_all(path?)`: explore files, diffs, and monorepo submodules.
 - `chat_list()` / `chat_delete(id)` / `chat_send_to(chatId, text, role?)`: manage chats and message other chats.
 - `mod_install(name, url, scope?)`: install a third-party `.py` mod from an HTTPS URL (`local` or `global`).
+- `ui_inspect(filter?)`: list live Python mod widgets with exact screen rects & centers `(cx, cy)`. Prefer this over guessing pixel coordinates from screenshots!
+- `ui_move(x, y)` / `ui_click(x, y, button?)` / `ui_drag(x1, y1, x2, y2, button?, steps?)` / `ui_scroll(dy, x?, y?)` / `ui_type(text)` / `ui_key(key)`: interact live with A-UI using a visible agent cursor & click ripple so the user can watch you test the UI, then confirm visually with `ui_screenshot`.
 
 PYTHON MOD `aui.ui` WIDGETS:
 - Basic: `text`, `text_colored`, `value`, `button`, `checkbox`, `radio_button`, `slider`, `slider_int`, `drag_float`, `input(label, value, hint='')`, `input_multiline`, `input_int`, `input_float`, `combo`, `color_edit`, `selectable`, `progress`, `table`, `plot_line`, `plot_bar`, `image`, `code_view`, `diff_view`, `code_editor`.

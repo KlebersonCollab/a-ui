@@ -1638,9 +1638,271 @@ void App::RegisterCoreOperations() {
             return {{"ok", true}, {"chatId", cid}, {"delivered", "saved"}};
         },
     });
+
+    // ─── Live UI Inspection & Visible Agent Input Automation ─────────────────
+
+    m_registry.Register({
+        "ui.inspect",
+        "Inspect live mod widgets drawn in the last frame with exact screen bounding boxes and centers (cx, cy) so the agent can click precisely without guessing screenshot coordinates.",
+        {
+            {"type", "object"},
+            {"properties", {{"filter", {{"type", "string"}, {"description", "Optional substring filter on panel, kind, or label."}}}}},
+            {"additionalProperties", false},
+        },
+        OperationEffect::Reads,
+        [](App& app, const Json& params) -> Json {
+            const std::string filter = params.value("filter", "");
+            const ImVec2 disp = ImGui::GetIO().DisplaySize;
+            return {
+                {"windowWidth", disp.x},
+                {"windowHeight", disp.y},
+                {"cursor", {{"x", app.m_agentCursorX}, {"y", app.m_agentCursorY}}},
+                {"widgets", app.Mods().InspectWidgets(filter)},
+            };
+        },
+    });
+
+    m_registry.Register({
+        "ui.move",
+        "Move the visible agent cursor to screen coordinates (x, y).",
+        {
+            {"type", "object"},
+            {"properties", {{"x", {{"type", "number"}}}, {"y", {{"type", "number"}}}}},
+            {"required", Json::array({"x", "y"})},
+            {"additionalProperties", false},
+        },
+        OperationEffect::UsesWindow,
+        [](App& app, const Json& params) -> Json {
+            const float x = params["x"].get<float>();
+            const float y = params["y"].get<float>();
+            app.m_inputQueue.push_back({.kind = App::AgentInputStep::Move, .x = x, .y = y});
+            return {{"ok", true}, {"x", x}, {"y", y}};
+        },
+    });
+
+    m_registry.Register({
+        "ui.click",
+        "Move the visible agent cursor to (x, y) and click (with an animated ripple so the user can watch). button: 0=left, 1=right, 2=middle.",
+        {
+            {"type", "object"},
+            {"properties", {
+                {"x", {{"type", "number"}}},
+                {"y", {{"type", "number"}}},
+                {"button", {{"type", "integer"}}},
+            }},
+            {"required", Json::array({"x", "y"})},
+            {"additionalProperties", false},
+        },
+        OperationEffect::UsesWindow,
+        [](App& app, const Json& params) -> Json {
+            const float x = params["x"].get<float>();
+            const float y = params["y"].get<float>();
+            const int btn = std::clamp(params.value("button", 0), 0, 2);
+            app.m_inputQueue.push_back({.kind = App::AgentInputStep::Move, .x = x, .y = y});
+            app.m_inputQueue.push_back({.kind = App::AgentInputStep::MouseDown, .x = x, .y = y, .button = btn, .clickRipple = true});
+            app.m_inputQueue.push_back({.kind = App::AgentInputStep::MouseUp, .x = x, .y = y, .button = btn});
+            return {{"ok", true}, {"x", x}, {"y", y}, {"button", btn}};
+        },
+    });
+
+    m_registry.Register({
+        "ui.drag",
+        "Smoothly drag the visible agent cursor from (x1, y1) to (x2, y2) (great for sliders, 3D orbit, 2D canvas pan, drag & drop).",
+        {
+            {"type", "object"},
+            {"properties", {
+                {"x1", {{"type", "number"}}},
+                {"y1", {{"type", "number"}}},
+                {"x2", {{"type", "number"}}},
+                {"y2", {{"type", "number"}}},
+                {"button", {{"type", "integer"}}},
+                {"steps", {{"type", "integer"}}},
+            }},
+            {"required", Json::array({"x1", "y1", "x2", "y2"})},
+            {"additionalProperties", false},
+        },
+        OperationEffect::UsesWindow,
+        [](App& app, const Json& params) -> Json {
+            const float x1 = params["x1"].get<float>();
+            const float y1 = params["y1"].get<float>();
+            const float x2 = params["x2"].get<float>();
+            const float y2 = params["y2"].get<float>();
+            const int btn = std::clamp(params.value("button", 0), 0, 2);
+            const int steps = std::clamp(params.value("steps", 10), 2, 40);
+            app.m_inputQueue.push_back({.kind = App::AgentInputStep::Move, .x = x1, .y = y1});
+            app.m_inputQueue.push_back({.kind = App::AgentInputStep::MouseDown, .x = x1, .y = y1, .button = btn, .clickRipple = true});
+            for (int i = 1; i <= steps; ++i) {
+                const float t = static_cast<float>(i) / static_cast<float>(steps);
+                app.m_inputQueue.push_back({.kind = App::AgentInputStep::Move, .x = x1 + (x2 - x1) * t, .y = y1 + (y2 - y1) * t});
+            }
+            app.m_inputQueue.push_back({.kind = App::AgentInputStep::MouseUp, .x = x2, .y = y2, .button = btn});
+            return {{"ok", true}, {"from", Json::array({x1, y1})}, {"to", Json::array({x2, y2})}};
+        },
+    });
+
+    m_registry.Register({
+        "ui.scroll",
+        "Scroll the mouse wheel by dy (positive=up, negative=down) at optional (x, y).",
+        {
+            {"type", "object"},
+            {"properties", {
+                {"dy", {{"type", "number"}}},
+                {"x", {{"type", "number"}}},
+                {"y", {{"type", "number"}}},
+            }},
+            {"required", Json::array({"dy"})},
+            {"additionalProperties", false},
+        },
+        OperationEffect::UsesWindow,
+        [](App& app, const Json& params) -> Json {
+            const float dy = params["dy"].get<float>();
+            if (params.contains("x") && params.contains("y")) {
+                app.m_inputQueue.push_back({.kind = App::AgentInputStep::Move, .x = params["x"].get<float>(), .y = params["y"].get<float>()});
+            }
+            app.m_inputQueue.push_back({.kind = App::AgentInputStep::Scroll, .dy = dy});
+            return {{"ok", true}, {"dy", dy}};
+        },
+    });
+
+    m_registry.Register({
+        "ui.type",
+        "Type UTF-8 text into the currently focused A-UI input widget.",
+        {
+            {"type", "object"},
+            {"properties", {{"text", {{"type", "string"}}}}},
+            {"required", Json::array({"text"})},
+            {"additionalProperties", false},
+        },
+        OperationEffect::UsesWindow,
+        [](App& app, const Json& params) -> Json {
+            const std::string text = params["text"].get<std::string>();
+            app.m_inputQueue.push_back({.kind = App::AgentInputStep::TypeText, .text = text});
+            return {{"ok", true}, {"length", text.size()}};
+        },
+    });
+
+    m_registry.Register({
+        "ui.key",
+        "Press a keyboard key or shortcut (e.g. 'enter', 'escape', 'tab', 'backspace', 'ctrl+a', 'ctrl+s', 'up', 'down').",
+        {
+            {"type", "object"},
+            {"properties", {{"key", {{"type", "string"}}}}},
+            {"required", Json::array({"key"})},
+            {"additionalProperties", false},
+        },
+        OperationEffect::UsesWindow,
+        [](App& app, const Json& params) -> Json {
+            std::string raw = params["key"].get<std::string>();
+            std::transform(raw.begin(), raw.end(), raw.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            bool ctrl = false, shift = false, alt = false;
+            while (true) {
+                if (raw.starts_with("ctrl+")) { ctrl = true; raw.erase(0, 5); }
+                else if (raw.starts_with("shift+")) { shift = true; raw.erase(0, 6); }
+                else if (raw.starts_with("alt+")) { alt = true; raw.erase(0, 4); }
+                else break;
+            }
+            int key = ImGuiKey_None;
+            if (raw == "enter" || raw == "return") key = ImGuiKey_Enter;
+            else if (raw == "escape" || raw == "esc") key = ImGuiKey_Escape;
+            else if (raw == "tab") key = ImGuiKey_Tab;
+            else if (raw == "space") key = ImGuiKey_Space;
+            else if (raw == "backspace") key = ImGuiKey_Backspace;
+            else if (raw == "delete" || raw == "del") key = ImGuiKey_Delete;
+            else if (raw == "up") key = ImGuiKey_UpArrow;
+            else if (raw == "down") key = ImGuiKey_DownArrow;
+            else if (raw == "left") key = ImGuiKey_LeftArrow;
+            else if (raw == "right") key = ImGuiKey_RightArrow;
+            else if (raw == "home") key = ImGuiKey_Home;
+            else if (raw == "end") key = ImGuiKey_End;
+            else if (raw.size() == 1 && raw[0] >= 'a' && raw[0] <= 'z') key = ImGuiKey_A + (raw[0] - 'a');
+            else if (raw.size() == 1 && raw[0] >= '0' && raw[0] <= '9') key = ImGuiKey_0 + (raw[0] - '0');
+            if (key == ImGuiKey_None) throw std::runtime_error("Unsupported key: " + raw);
+            app.m_inputQueue.push_back({.kind = App::AgentInputStep::KeyDown, .key = key, .ctrl = ctrl, .shift = shift, .alt = alt});
+            app.m_inputQueue.push_back({.kind = App::AgentInputStep::KeyUp, .key = key, .ctrl = ctrl, .shift = shift, .alt = alt});
+            return {{"ok", true}, {"key", raw}};
+        },
+    });
+}
+
+void App::ProcessAgentInputQueue() {
+    if (m_inputQueue.empty()) return;
+    ImGuiIO& io = ImGui::GetIO();
+    const AgentInputStep step = m_inputQueue.front();
+    m_inputQueue.erase(m_inputQueue.begin());
+    m_lastAgentInputTime = std::chrono::steady_clock::now();
+
+    switch (step.kind) {
+        case AgentInputStep::Move:
+            m_agentCursorX = step.x;
+            m_agentCursorY = step.y;
+            io.AddMousePosEvent(step.x, step.y);
+            break;
+        case AgentInputStep::MouseDown:
+            m_agentCursorX = step.x;
+            m_agentCursorY = step.y;
+            io.AddMousePosEvent(step.x, step.y);
+            io.AddMouseButtonEvent(step.button, true);
+            if (step.clickRipple) m_agentClickRipple = 1.0f;
+            break;
+        case AgentInputStep::MouseUp:
+            m_agentCursorX = step.x;
+            m_agentCursorY = step.y;
+            io.AddMousePosEvent(step.x, step.y);
+            io.AddMouseButtonEvent(step.button, false);
+            break;
+        case AgentInputStep::Scroll:
+            io.AddMouseWheelEvent(0.0f, step.dy);
+            break;
+        case AgentInputStep::TypeText:
+            io.AddInputCharactersUTF8(step.text.c_str());
+            break;
+        case AgentInputStep::KeyDown:
+            if (step.ctrl) io.AddKeyEvent(ImGuiMod_Ctrl, true);
+            if (step.shift) io.AddKeyEvent(ImGuiMod_Shift, true);
+            if (step.alt) io.AddKeyEvent(ImGuiMod_Alt, true);
+            io.AddKeyEvent(static_cast<ImGuiKey>(step.key), true);
+            break;
+        case AgentInputStep::KeyUp:
+            io.AddKeyEvent(static_cast<ImGuiKey>(step.key), false);
+            if (step.ctrl) io.AddKeyEvent(ImGuiMod_Ctrl, false);
+            if (step.shift) io.AddKeyEvent(ImGuiMod_Shift, false);
+            if (step.alt) io.AddKeyEvent(ImGuiMod_Alt, false);
+            break;
+    }
+}
+
+void App::DrawAgentCursorOverlay() {
+    if (m_agentCursorX < 0.0f || m_agentCursorY < 0.0f) return;
+    const auto elapsed = std::chrono::duration<float>(std::chrono::steady_clock::now() - m_lastAgentInputTime).count();
+    if (elapsed > 4.0f && m_inputQueue.empty()) return;
+
+    ImDrawList* fg = ImGui::GetForegroundDrawList();
+    const float alpha = elapsed > 3.0f ? std::clamp(4.0f - elapsed, 0.0f, 1.0f) : 1.0f;
+    const ImVec2 p(m_agentCursorX, m_agentCursorY);
+
+    if (m_agentClickRipple > 0.01f) {
+        const float radius = 8.0f + (1.0f - m_agentClickRipple) * 28.0f;
+        fg->AddCircle(p, radius, IM_COL32(90, 158, 245, static_cast<int>(m_agentClickRipple * 220.0f)), 24, 2.5f);
+        m_agentClickRipple = std::max(0.0f, m_agentClickRipple - ImGui::GetIO().DeltaTime * 2.4f);
+    }
+
+    // Crisp pointer arrow + subtle "agent" pill
+    const ImU32 fill = IM_COL32(90, 158, 245, static_cast<int>(240.0f * alpha));
+    const ImU32 outline = IM_COL32(15, 18, 24, static_cast<int>(230.0f * alpha));
+    const ImVec2 tri[3] = {p, ImVec2(p.x + 14.0f, p.y + 8.0f), ImVec2(p.x + 6.0f, p.y + 15.0f)};
+    fg->AddTriangleFilled(tri[0], tri[1], tri[2], fill);
+    fg->AddTriangle(tri[0], tri[1], tri[2], outline, 1.5f);
+
+    const ImVec2 badgePos(p.x + 14.0f, p.y + 14.0f);
+    const ImVec2 textSz = ImGui::CalcTextSize("agent");
+    fg->AddRectFilled(badgePos, ImVec2(badgePos.x + textSz.x + 10.0f, badgePos.y + textSz.y + 4.0f),
+                      IM_COL32(25, 32, 46, static_cast<int>(220.0f * alpha)), 4.0f);
+    fg->AddText(ImVec2(badgePos.x + 5.0f, badgePos.y + 2.0f),
+                IM_COL32(180, 215, 255, static_cast<int>(245.0f * alpha)), "agent");
 }
 
 void App::Draw(const char* gpuBackend) {
+    ProcessAgentInputQueue();
     Tick();
     if (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_K, false)) {
         m_showPalette = !m_showPalette;
@@ -1672,6 +1934,7 @@ void App::Draw(const char* gpuBackend) {
     if (prevReg != m_showRegistry || prevSvc != m_showServices || prevMod != m_showMods || prevTerm != m_showTerminal) {
         SaveState();
     }
+    DrawAgentCursorOverlay();
 }
 
 bool App::IsRegisteredOnSystem() const {
