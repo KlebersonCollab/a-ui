@@ -91,6 +91,15 @@ private:
     void DrawCommandPalette();
     void DrawSettingsPanel();
     void DrawBuildAppModal();
+    void DrawExportMarketModal();
+    Json ExportToMarketplace(const std::string& id,
+                             const std::string& name,
+                             const std::string& version,
+                             const std::string& author,
+                             const std::string& category,
+                             const std::string& description,
+                             const std::string& bundleUrl,
+                             const std::filesystem::path& outDir);
     Json BuildStandaloneApp(const std::string& appName,
                             const std::filesystem::path& outDir,
                             const std::string& targetOs,
@@ -172,6 +181,18 @@ private:
     bool m_buildArchive = true;
     std::string m_buildStatus;
     bool m_buildStatusOk = false;
+    bool m_showExportMarketModal = false;
+    bool m_openExportMarketPopup = false;
+    std::string m_exportId;
+    std::string m_exportName;
+    std::string m_exportVersion = "0.1.0";
+    std::string m_exportAuthor;
+    std::string m_exportCategory = "Apps";
+    std::string m_exportDesc;
+    std::string m_exportBundleUrl;
+    std::string m_exportOutDir;
+    std::string m_exportStatus;
+    bool m_exportStatusOk = false;
     bool m_showTerminal = false;
     bool m_showMarketplace = false;
     bool m_showRegisterOffer = false;

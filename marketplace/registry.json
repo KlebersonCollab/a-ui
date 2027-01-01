@@ -48,5 +48,28 @@
         "autoStart": true
       }
     ]
+  },
+  {
+    "id": "animelist",
+    "name": "Lista de Animes PT-BR",
+    "version": "2.1.0",
+    "author": "KlebersonCollab",
+    "category": "Apps",
+    "icon": "AL",
+    "iconUrl": "https://raw.githubusercontent.com/KlebersonCollab/a-ui/master/marketplace/icons/animelist.png",
+    "accent": "#599ef5",
+    "tags": ["bundle", "app", "anime", "anilist", "sqlite"],
+    "description": "Controle pessoal de animes no estilo AniList × Linear em português, com SQLite local, grade de capas e busca assíncrona via AniList/Jikan.",
+    "bundleUrl": "https://raw.githubusercontent.com/KlebersonCollab/a-ui/master/marketplace/animelist.zip",
+    "services": [
+      {
+        "args": ["anilist_sync.py"],
+        "autoStart": true,
+        "command": "python3",
+        "cwd": "",
+        "intervalSeconds": 0.0,
+        "name": "anilist-sync"
+      }
+    ]
   }
 ]

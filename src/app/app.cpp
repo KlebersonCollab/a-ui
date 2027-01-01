@@ -1471,6 +1471,44 @@ void App::RegisterCoreOperations() {
         },
     });
 
+    m_registry.Register({
+        "workspace.export_marketplace",
+        "Export the current workspace as a Marketplace bundle (.zip + registry-entry.json) ready to publish to marketplace/registry.json.",
+        {
+            {"type", "object"},
+            {"properties", {
+                {"id", {{"type", "string"}, {"description", "Marketplace item id (letters, digits, _, -)"}}},
+                {"name", {{"type", "string"}}},
+                {"version", {{"type", "string"}}},
+                {"author", {{"type", "string"}}},
+                {"category", {{"type", "string"}}},
+                {"description", {{"type", "string"}}},
+                {"bundleUrl", {{"type", "string"}, {"description", "HTTPS URL where the .zip bundle will be hosted"}}},
+                {"outDir", {{"type", "string"}, {"description", "Output directory (defaults to <workspace>/dist/marketplace-<id>)"}}},
+            }},
+            {"additionalProperties", false},
+        },
+        OperationEffect::Changes,
+        [](App& app, const Json& params) -> Json {
+            std::string fallback = app.Options().workspace.filename().string();
+            if (fallback.empty() || fallback == "." || fallback == "..") fallback = "my_app";
+            const std::string id = params.value("id", fallback);
+            std::filesystem::path outDir = params.value("outDir", "");
+            if (outDir.empty()) {
+                outDir = app.Options().workspace / "dist" / ("marketplace-" + id);
+            }
+            return app.ExportToMarketplace(
+                id,
+                params.value("name", id),
+                params.value("version", "0.1.0"),
+                params.value("author", "community"),
+                params.value("category", "Apps"),
+                params.value("description", ""),
+                params.value("bundleUrl", ""),
+                outDir);
+        },
+    });
+
     // ─── Visual inspection, event bus, and CLI discovery ─────────────────────
 
     m_registry.Register({
@@ -2370,6 +2408,7 @@ void App::Draw(const char* gpuBackend) {
     m_mods.DrawPanels();
     if (m_showPalette) DrawCommandPalette();
     if (m_showBuildModal) DrawBuildAppModal();
+    if (m_showExportMarketModal) DrawExportMarketModal();
     if (m_showRegisterOffer) DrawRegisterOffer();
     if (prevReg != m_showRegistry || prevSvc != m_showServices || prevMod != m_showMods || prevTerm != m_showTerminal) {
         SaveState();
@@ -2513,8 +2552,61 @@ void App::DrawMarketplacePanel() {
 
     auto installBundle = [&](const Json& item) {
         const std::string id = item.value("id", "");
+        const std::string bundleUrl = item.value("bundleUrl", "");
         const std::string url = item.value("url", "");
         const std::string scope = m_marketScope == 1 ? "global" : "local";
+        if (!bundleUrl.empty()) {
+            std::filesystem::path targetRoot = m_options.workspace;
+            if (scope == "global") {
+                const std::filesystem::path gdir = GlobalConfigDir();
+                if (!gdir.empty()) targetRoot = gdir;
+            }
+            std::error_code bec;
+            std::filesystem::create_directories(targetRoot, bec);
+            const std::filesystem::path zipPath = targetRoot / (id + ".bundle.zip");
+#if !defined(_WIN32)
+            const std::string dl =
+                "python3 - <<'PY'\n"
+                "import urllib.request, zipfile, os\n"
+                "req = urllib.request.Request(" + Json(bundleUrl).dump() + ", headers={'User-Agent': 'a-ui'})\n"
+                "open(" + Json(zipPath.string()).dump() + ", 'wb').write(urllib.request.urlopen(req, timeout=60).read())\n"
+                "with zipfile.ZipFile(" + Json(zipPath.string()).dump() + ", 'r') as zf:\n"
+                "    zf.extractall(" + Json(targetRoot.string()).dump() + ")\n"
+                "os.remove(" + Json(zipPath.string()).dump() + ")\n"
+                "PY\n";
+            if (std::system(dl.c_str()) != 0) {
+                m_messages.push_back({"error", "Failed to install bundle: " + bundleUrl});
+                return;
+            }
+#else
+            const std::filesystem::path bundledPy = FindPythonFile("python/runtime/python.exe");
+            DWORD exitCode = 1;
+            bool ran = false;
+            if (std::filesystem::is_regular_file(bundledPy, bec)) {
+                const std::filesystem::path scriptPath = targetRoot / "install_bundle.py";
+                {
+                    std::ofstream sc(scriptPath, std::ios::trunc);
+                    sc << "import urllib.request, zipfile, os\n"
+                       << "req = urllib.request.Request(" << Json(bundleUrl).dump() << ", headers={'User-Agent': 'a-ui'})\n"
+                       << "open(" << Json(zipPath.string()).dump() << ", 'wb').write(urllib.request.urlopen(req, timeout=60).read())\n"
+                       << "with zipfile.ZipFile(" << Json(zipPath.string()).dump() << ", 'r') as zf:\n"
+                       << "    zf.extractall(" << Json(targetRoot.string()).dump() << ")\n"
+                       << "os.remove(" << Json(zipPath.string()).dump() << ")\n";
+                }
+                ran = RunHiddenProcessWindows("\"" + bundledPy.string() + "\" \"" + scriptPath.string() + "\"", nullptr, exitCode);
+                std::filesystem::remove(scriptPath, bec);
+            }
+            if (!ran || exitCode != 0) {
+                m_messages.push_back({"error", "Failed to install bundle: " + bundleUrl});
+                return;
+            }
+#endif
+            m_mods.ReloadAll();
+            m_services.LoadAll();
+            m_messages.push_back({"system", "Installed marketplace bundle '" + id + "' into " + targetRoot.string()});
+            m_scrollToBottom = true;
+            return;
+        }
         m_registry.Call(*this, "mod.install", {{"name", id}, {"url", url}, {"scope", scope}});
         if (item.contains("services") && item["services"].is_array()) {
             const std::filesystem::path svcDir = m_options.workspace / "services";
@@ -3186,6 +3278,176 @@ void App::DrawBuildAppModal() {
     }
 }
 
+Json App::ExportToMarketplace(const std::string& id,
+                                 const std::string& name,
+                                 const std::string& version,
+                                 const std::string& author,
+                                 const std::string& category,
+                                 const std::string& description,
+                                 const std::string& bundleUrl,
+                                 const std::filesystem::path& outDir) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    std::string cleanId;
+    for (char c : id) {
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+            cleanId.push_back(c);
+        } else if (c == ' ') {
+            cleanId.push_back('_');
+        }
+    }
+    if (cleanId.empty()) return {{"ok", false}, {"error", "Invalid marketplace item id"}};
+
+    const fs::path absOut = fs::weakly_canonical(outDir, ec);
+    const fs::path targetDir = (absOut.empty() ? outDir : absOut).lexically_normal();
+    fs::remove_all(targetDir, ec);
+    fs::create_directories(targetDir, ec);
+    if (ec) return {{"ok", false}, {"error", "Failed to create output directory: " + ec.message()}};
+
+    const fs::path stageDir = targetDir / (".stage-" + cleanId);
+    int copiedFiles = 0;
+    CopyFilteredTree(m_options.workspace, stageDir, true, false, copiedFiles);
+
+    const fs::path zipPath = targetDir / (cleanId + ".zip");
+    bool zipped = false;
+#if !defined(_WIN32)
+    const std::string pyZip =
+        "python3 - <<'PY'\n"
+        "import shutil\n"
+        "shutil.make_archive(" + Json((targetDir / cleanId).string()).dump() +
+        ", 'zip', root_dir=" + Json(stageDir.string()).dump() + ")\n"
+        "PY\n";
+    zipped = (std::system(pyZip.c_str()) == 0 && fs::is_regular_file(zipPath, ec));
+#else
+    DWORD exitCode = 1;
+    const std::string psCmd =
+        "powershell.exe -NoProfile -NonInteractive -Command \""
+        "$ProgressPreference='SilentlyContinue'; "
+        "Compress-Archive -Path '" + EscapePowerShellSingleQuoted((stageDir / "*").string()) +
+        "' -DestinationPath '" + EscapePowerShellSingleQuoted(zipPath.string()) + "' -Force\"";
+    zipped = (RunHiddenProcessWindows(psCmd, nullptr, exitCode) && exitCode == 0 && fs::is_regular_file(zipPath, ec));
+#endif
+    fs::remove_all(stageDir, ec);
+    if (!zipped) {
+        return {{"ok", false}, {"error", "Failed to create marketplace zip bundle"}};
+    }
+
+    char accentHex[10] = {};
+    std::snprintf(accentHex, sizeof(accentHex), "#%02x%02x%02x",
+                  static_cast<int>(m_theme.accent[0] * 255.0f + 0.5f),
+                  static_cast<int>(m_theme.accent[1] * 255.0f + 0.5f),
+                  static_cast<int>(m_theme.accent[2] * 255.0f + 0.5f));
+    const std::string displayName = name.empty() ? cleanId : name;
+    const std::string iconText = displayName.size() >= 2 ? displayName.substr(0, 2) : displayName;
+
+    Json servicesMeta = Json::array();
+    const fs::path svcDir = m_options.workspace / "services";
+    if (fs::is_directory(svcDir, ec)) {
+        for (const auto& entry : fs::directory_iterator(svcDir, ec)) {
+            if (!entry.is_regular_file(ec) || entry.path().extension() != ".json") continue;
+            const std::string fname = entry.path().filename().string();
+            if (fname.rfind("antigravity", 0) == 0) continue;
+            std::ifstream in(entry.path());
+            if (!in) continue;
+            try {
+                servicesMeta.push_back(Json::parse(in));
+            } catch (...) {}
+        }
+    }
+
+    const Json entry = {
+        {"id", cleanId},
+        {"name", displayName},
+        {"version", version.empty() ? "0.1.0" : version},
+        {"author", author.empty() ? "community" : author},
+        {"category", category.empty() ? "Apps" : category},
+        {"icon", iconText},
+        {"accent", std::string(accentHex)},
+        {"tags", Json::array({"bundle", "app"})},
+        {"description", description},
+        {"bundleUrl", bundleUrl.empty() ? ("https://github.com/OWNER/REPO/releases/latest/download/" + cleanId + ".zip") : bundleUrl},
+        {"services", servicesMeta},
+    };
+    const fs::path entryPath = targetDir / "registry-entry.json";
+    {
+        std::ofstream out(entryPath, std::ios::trunc);
+        if (!out) return {{"ok", false}, {"error", "Failed to write registry-entry.json"}};
+        out << entry.dump(2) << "\n";
+    }
+
+    return {
+        {"ok", true},
+        {"id", cleanId},
+        {"outDir", targetDir.string()},
+        {"bundlePath", zipPath.string()},
+        {"registryEntryPath", entryPath.string()},
+        {"copiedFiles", copiedFiles},
+    };
+}
+
+void App::DrawExportMarketModal() {
+    if (m_openExportMarketPopup) {
+        ImGui::OpenPopup("Export to Marketplace");
+        m_openExportMarketPopup = false;
+    }
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(540.0f, 0.0f), ImGuiCond_Appearing);
+    if (ImGui::BeginPopupModal("Export to Marketplace", &m_showExportMarketModal, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextWrapped("Package this workspace as a Marketplace bundle (.zip + registry-entry.json). Upload the .zip to a release and paste registry-entry.json into marketplace/registry.json.");
+        ImGui::Separator();
+
+        ImGui::InputText("ID", &m_exportId);
+        ImGui::InputText("Name", &m_exportName);
+        ImGui::InputText("Version", &m_exportVersion);
+        ImGui::InputText("Author", &m_exportAuthor);
+        ImGui::InputText("Category", &m_exportCategory);
+        ImGui::InputText("Description", &m_exportDesc);
+        ImGui::InputText("Bundle URL", &m_exportBundleUrl);
+        ImGui::InputText("Output Folder", &m_exportOutDir);
+
+        if (!m_exportStatus.empty()) {
+            ImGui::Spacing();
+            const ImVec4 col = m_exportStatusOk
+                ? ImVec4(0.30f, 0.85f, 0.55f, 1.0f)
+                : ImVec4(0.95f, 0.40f, 0.40f, 1.0f);
+            ImGui::PushStyleColor(ImGuiCol_Text, col);
+            ImGui::TextWrapped("%s", m_exportStatus.c_str());
+            ImGui::PopStyleColor();
+        }
+
+        ImGui::Spacing();
+        ImGui::Separator();
+        if (ImGui::Button("Export", ImVec2(120.0f, 0.0f))) {
+            const Json res = ExportToMarketplace(
+                m_exportId,
+                m_exportName,
+                m_exportVersion,
+                m_exportAuthor,
+                m_exportCategory,
+                m_exportDesc,
+                m_exportBundleUrl,
+                m_exportOutDir);
+            m_exportStatusOk = res.value("ok", false);
+            if (m_exportStatusOk) {
+                m_exportStatus = "Exported " + std::to_string(res.value("copiedFiles", 0)) +
+                                 " files\nBundle: " + res.value("bundlePath", "") +
+                                 "\nEntry: " + res.value("registryEntryPath", "");
+                m_messages.push_back({"system", "[marketplace] " + m_exportStatus});
+                m_scrollToBottom = true;
+            } else {
+                m_exportStatus = "Export failed: " + res.value("error", "unknown error");
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Close", ImVec2(100.0f, 0.0f))) {
+            m_showExportMarketModal = false;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+}
+
 void App::DrawSettingsPanel() {
     static std::string selected = "Appearance";
     ImGui::SetNextWindowSize(ImVec2(640.0f, 440.0f), ImGuiCond_FirstUseEver);
@@ -3452,6 +3714,21 @@ void App::DrawDockspace(const char*) {
                 m_buildStatus.clear();
                 m_showBuildModal = true;
                 m_openBuildPopup = true;
+            }
+            if (ImGui::MenuItem("Export to Marketplace...")) {
+                if (m_exportId.empty() || m_exportId == "." || m_exportId == "..") {
+                    std::error_code wec;
+                    const std::filesystem::path absWs = std::filesystem::weakly_canonical(m_options.workspace, wec);
+                    m_exportId = (wec || absWs.empty()) ? m_options.workspace.filename().string() : absWs.filename().string();
+                    if (m_exportId.empty() || m_exportId == "." || m_exportId == "..") m_exportId = "my_app";
+                }
+                if (m_exportName.empty()) m_exportName = m_exportId;
+                if (m_exportOutDir.empty()) {
+                    m_exportOutDir = (m_options.workspace / "dist" / ("marketplace-" + m_exportId)).string();
+                }
+                m_exportStatus.clear();
+                m_showExportMarketModal = true;
+                m_openExportMarketPopup = true;
             }
             ImGui::Separator();
             if (ImGui::MenuItem("Git Snapshot")) {
