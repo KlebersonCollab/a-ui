@@ -2212,24 +2212,33 @@ void App::DrawChatPanel(const char* gpuBackend) {
     if (ImGui::BeginTabBar("ChatTabs", ImGuiTabBarFlags_AutoSelectNewTabs | ImGuiTabBarFlags_FittingPolicyScroll)) {
         const Json chats = ListChats();
         bool activeListed = false;
+        std::string deleteAfterLoop;
         for (const Json& c : chats) {
             const std::string cid = c.value("id", "");
             const std::string title = c.value("title", cid);
             if (cid == m_activeChatId) activeListed = true;
             const std::string tabLabel = (title.size() > 20 ? title.substr(0, 20) + "..." : title) + "##tab_" + cid;
-            if (ImGui::BeginTabItem(tabLabel.c_str())) {
-                if (cid != m_activeChatId) LoadChat(cid);
+            bool keepOpen = true;
+            if (ImGui::BeginTabItem(tabLabel.c_str(), &keepOpen)) {
+                if (keepOpen && cid != m_activeChatId) LoadChat(cid);
                 ImGui::EndTabItem();
             }
+            if (!keepOpen) deleteAfterLoop = cid;
         }
         if (!activeListed) {
             const std::string curLabel = (m_activeChatTitle.empty() ? "New chat" : m_activeChatTitle.substr(0, 20)) + "##tab_" + m_activeChatId;
-            if (ImGui::BeginTabItem(curLabel.c_str())) ImGui::EndTabItem();
+            bool keepOpen = true;
+            if (ImGui::BeginTabItem(curLabel.c_str(), &keepOpen)) ImGui::EndTabItem();
+            if (!keepOpen) deleteAfterLoop = m_activeChatId;
         }
         if (ImGui::TabItemButton("+", ImGuiTabItemFlags_Trailing | ImGuiTabItemFlags_NoTooltip)) {
             NewChat();
         }
         ImGui::EndTabBar();
+        if (!deleteAfterLoop.empty()) {
+            std::string err;
+            DeleteChat(deleteAfterLoop, err);
+        }
     }
 
     const float chipsHeight = m_pendingMedia.empty() ? 0.0f : (ImGui::GetFrameHeightWithSpacing() + 4.0f);
