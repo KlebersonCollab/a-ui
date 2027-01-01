@@ -92,6 +92,7 @@ private:
     void DrawSettingsPanel();
     void DrawBuildAppModal();
     void DrawExportMarketModal();
+    void DrawNewAppModal();
     Json ExportToMarketplace(const std::string& id,
                              const std::string& name,
                              const std::string& version,
@@ -103,6 +104,7 @@ private:
     Json BuildStandaloneApp(const std::string& appName,
                             const std::filesystem::path& outDir,
                             const std::string& targetOs,
+                            const std::string& iconPath,
                             int width,
                             int height,
                             bool showChat,
@@ -111,6 +113,10 @@ private:
                             bool enableAgent,
                             bool includeData,
                             bool createArchive);
+    Json ScaffoldNewApp(const std::string& id,
+                        const std::string& title,
+                        bool withService,
+                        bool withManifest);
     void DrawTerminalPanel();
     void DrawMarketplacePanel();
     void DrawRegisterOffer();
@@ -170,6 +176,7 @@ private:
     bool m_openBuildPopup = false;
     std::string m_buildName;
     std::string m_buildOutDir;
+    std::string m_buildIconPath;
     int m_buildTargetOs = 0; // 0 = current, 1 = linux-x64, 2 = windows-x64, 3 = macos-arm64
     int m_buildWidth = 1280;
     int m_buildHeight = 780;
@@ -193,6 +200,14 @@ private:
     std::string m_exportOutDir;
     std::string m_exportStatus;
     bool m_exportStatusOk = false;
+    bool m_showNewAppModal = false;
+    bool m_openNewAppPopup = false;
+    std::string m_newAppId;
+    std::string m_newAppTitle;
+    bool m_newAppWithService = false;
+    bool m_newAppWithManifest = true;
+    std::string m_newAppStatus;
+    bool m_newAppStatusOk = false;
     bool m_showTerminal = false;
     bool m_showMarketplace = false;
     bool m_showRegisterOffer = false;

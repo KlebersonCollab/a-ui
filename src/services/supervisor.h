@@ -36,7 +36,8 @@ struct ManagedService {
 class ServiceSupervisor {
 public:
     void Configure(const std::filesystem::path& servicesDir,
-                   const std::filesystem::path& globalServicesDir = {});
+                   const std::filesystem::path& globalServicesDir = {},
+                   const std::filesystem::path& pythonExe = {});
     void LoadAll();
     void Tick();
     void StopAll();
@@ -60,6 +61,7 @@ private:
 
     std::filesystem::path m_servicesDir;
     std::filesystem::path m_globalServicesDir;
+    std::filesystem::path m_pythonExe;
     std::vector<ManagedService> m_services;
 };
 

@@ -131,13 +131,13 @@ bool RemoteChannel::Start(const std::string& socketPath, std::string& error) {
         error = "CreateNamedPipeA failed";
         return false;
     }
-    m_listenFd = static_cast<int>(reinterpret_cast<intptr_t>(pipe));
+    m_listenFd = static_cast<intptr_t>(reinterpret_cast<intptr_t>(pipe));
     return true;
 }
 
 void RemoteChannel::Poll(const Handler& handler) {
     if (m_listenFd < 0) return;
-    HANDLE pipe = reinterpret_cast<HANDLE>(static_cast<intptr_t>(m_listenFd));
+    HANDLE pipe = reinterpret_cast<HANDLE>(m_listenFd);
     DWORD avail = 0;
     if (!PeekNamedPipe(pipe, nullptr, 0, nullptr, &avail, nullptr) || avail == 0) return;
     std::string line;
@@ -166,7 +166,7 @@ void RemoteChannel::Poll(const Handler& handler) {
 
 void RemoteChannel::Stop() {
     if (m_listenFd >= 0) {
-        CloseHandle(reinterpret_cast<HANDLE>(static_cast<intptr_t>(m_listenFd)));
+        CloseHandle(reinterpret_cast<HANDLE>(m_listenFd));
         m_listenFd = -1;
     }
     m_socketPath.clear();

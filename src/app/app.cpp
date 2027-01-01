@@ -631,11 +631,13 @@ void App::StartRuntimeServices() {
     // 1. Local IPC channel for MCP server & scripts.
 #if !defined(_WIN32)
     const std::string sockPath = "/tmp/aui-" + std::to_string(getpid()) + ".sock";
+#else
+    const std::string sockPath = "aui-" + std::to_string(GetCurrentProcessId());
+#endif
     std::string ipcErr;
     if (!m_channel.Start(sockPath, ipcErr)) {
         m_messages.push_back({"error", "IPC channel failed: " + ipcErr});
     }
-#endif
 
     // 2. Embedded Python 3.14 mods host (bundled python/runtime/ first, then system libpython).
     // Supports both global mods (~/.config/a-ui/mods or %APPDATA%/A-UI/mods) and local workspace/mods/.
@@ -670,7 +672,7 @@ void App::StartRuntimeServices() {
     const std::filesystem::path globalServicesDir = GlobalConfigDir().empty()
         ? std::filesystem::path{}
         : (GlobalConfigDir() / "services");
-    m_services.Configure(m_options.workspace / "services", globalServicesDir);
+    m_services.Configure(m_options.workspace / "services", globalServicesDir, FindPythonFile("python/runtime/python.exe"));
     m_services.LoadAll();
 
     // 4. Connect default ACP agent with auto-injected A-UI MCP server.
@@ -1431,6 +1433,7 @@ void App::RegisterCoreOperations() {
                 {"name", {{"type", "string"}, {"description", "App name (defaults to workspace folder name)"}}},
                 {"outDir", {{"type", "string"}, {"description", "Output directory (defaults to <workspace>/dist/<name>-<targetOs>)"}}},
                 {"targetOs", {{"type", "string"}, {"enum", Json::array({"current", "linux-x64", "windows-x64", "macos-arm64"})}, {"description", "Target OS runtime template (default: current)"}}},
+                {"iconPath", {{"type", "string"}, {"description", "Optional path to a PNG icon copied to app/icon.png"}}},
                 {"width", {{"type", "integer"}}},
                 {"height", {{"type", "integer"}}},
                 {"showChat", {{"type", "boolean"}}},
@@ -1461,6 +1464,7 @@ void App::RegisterCoreOperations() {
                 name,
                 outDir,
                 targetOs,
+                params.value("iconPath", ""),
                 params.value("width", 1280),
                 params.value("height", 780),
                 params.value("showChat", false),
@@ -1469,6 +1473,30 @@ void App::RegisterCoreOperations() {
                 params.value("enableAgent", false),
                 params.value("includeData", false),
                 params.value("createArchive", true));
+        },
+    });
+
+    m_registry.Register({
+        "workspace.new_app",
+        "Scaffold a clean marketplace-compatible mod (and optional background service & app.json manifest) inside the current workspace.",
+        {
+            {"type", "object"},
+            {"properties", {
+                {"id", {{"type", "string"}}},
+                {"title", {{"type", "string"}}},
+                {"withService", {{"type", "boolean"}}},
+                {"withManifest", {{"type", "boolean"}}},
+            }},
+            {"required", Json::array({"id"})},
+            {"additionalProperties", false},
+        },
+        OperationEffect::Changes,
+        [](App& app, const Json& params) -> Json {
+            return app.ScaffoldNewApp(
+                params.value("id", ""),
+                params.value("title", ""),
+                params.value("withService", false),
+                params.value("withManifest", true));
         },
     });
 
@@ -2410,6 +2438,7 @@ void App::Draw(const char* gpuBackend) {
     if (m_showPalette) DrawCommandPalette();
     if (m_showBuildModal) DrawBuildAppModal();
     if (m_showExportMarketModal) DrawExportMarketModal();
+    if (m_showNewAppModal) DrawNewAppModal();
     if (m_showRegisterOffer) DrawRegisterOffer();
     if (prevReg != m_showRegistry || prevSvc != m_showServices || prevMod != m_showMods || prevTerm != m_showTerminal) {
         SaveState();
@@ -2487,19 +2516,43 @@ void App::DrawMarketplacePanel() {
     };
     auto fetchRemote = [&]() {
         m_marketLoaded = true;
+        const std::string sep = (m_marketUrl.find('?') == std::string::npos) ? "?" : "&";
+        const std::string bustUrl = m_marketUrl + sep + "t=" + std::to_string(std::time(nullptr));
+        std::string raw;
+#if !defined(_WIN32)
         const std::string cmd =
             "python3 - <<'PY'\n"
             "import urllib.request\n"
-            "req = urllib.request.Request(" + Json(m_marketUrl).dump() + ", headers={'User-Agent': 'a-ui'})\n"
+            "req = urllib.request.Request(" + Json(bustUrl).dump() + ", headers={'User-Agent': 'a-ui', 'Cache-Control': 'no-cache'})\n"
             "print(urllib.request.urlopen(req, timeout=6).read().decode('utf-8', 'replace'))\n"
             "PY\n";
         FILE* pipe = popen(cmd.c_str(), "r");
-        std::string raw;
         if (pipe) {
             char buf[2048];
             while (fgets(buf, sizeof(buf), pipe)) raw += buf;
             pclose(pipe);
         }
+#else
+        DWORD exitCode = 1;
+        std::error_code tec;
+        const std::filesystem::path bundledPy = FindPythonFile("python/runtime/python.exe");
+        if (std::filesystem::is_regular_file(bundledPy, tec)) {
+            const std::filesystem::path scPath = std::filesystem::temp_directory_path(tec) / "aui_market_fetch.py";
+            {
+                std::ofstream sc(scPath, std::ios::trunc);
+                sc << "import urllib.request\n"
+                   << "req = urllib.request.Request(" << Json(bustUrl).dump() << ", headers={'User-Agent': 'a-ui', 'Cache-Control': 'no-cache'})\n"
+                   << "print(urllib.request.urlopen(req, timeout=6).read().decode('utf-8', 'replace'))\n";
+            }
+            RunHiddenProcessWindows("\"" + bundledPy.string() + "\" \"" + scPath.string() + "\"", &raw, exitCode);
+            std::filesystem::remove(scPath, tec);
+        } else {
+            const std::string psCmd =
+                "powershell.exe -NoProfile -NonInteractive -Command \""
+                "try { (Invoke-WebRequest -UseBasicParsing -Uri '" + EscapePowerShellSingleQuoted(bustUrl) + "' -TimeoutSec 6).Content } catch {}\"";
+            RunHiddenProcessWindows(psCmd, &raw, exitCode);
+        }
+#endif
         try {
             const Json parsed = Json::parse(raw);
             if (parsed.is_array()) {
@@ -2557,6 +2610,7 @@ void App::DrawMarketplacePanel() {
         const std::string url = item.value("url", "");
         const std::string scope = m_marketScope == 1 ? "global" : "local";
         if (!bundleUrl.empty()) {
+            const std::string wantSha = item.value("sha256", "");
             std::filesystem::path targetRoot = m_options.workspace;
             if (scope == "global") {
                 const std::filesystem::path gdir = GlobalConfigDir();
@@ -2565,18 +2619,21 @@ void App::DrawMarketplacePanel() {
             std::error_code bec;
             std::filesystem::create_directories(targetRoot, bec);
             const std::filesystem::path zipPath = targetRoot / (id + ".bundle.zip");
-#if !defined(_WIN32)
-            const std::string dl =
-                "python3 - <<'PY'\n"
-                "import urllib.request, zipfile, os\n"
+            const std::string pyBody =
+                "import urllib.request, zipfile, hashlib, os, sys\n"
                 "req = urllib.request.Request(" + Json(bundleUrl).dump() + ", headers={'User-Agent': 'a-ui'})\n"
-                "open(" + Json(zipPath.string()).dump() + ", 'wb').write(urllib.request.urlopen(req, timeout=60).read())\n"
+                "data = urllib.request.urlopen(req, timeout=60).read()\n"
+                "want = " + Json(wantSha).dump() + ".strip().lower()\n"
+                "if want and hashlib.sha256(data).hexdigest().lower() != want:\n"
+                "    sys.exit(2)\n"
+                "open(" + Json(zipPath.string()).dump() + ", 'wb').write(data)\n"
                 "with zipfile.ZipFile(" + Json(zipPath.string()).dump() + ", 'r') as zf:\n"
                 "    zf.extractall(" + Json(targetRoot.string()).dump() + ")\n"
-                "os.remove(" + Json(zipPath.string()).dump() + ")\n"
-                "PY\n";
+                "os.remove(" + Json(zipPath.string()).dump() + ")\n";
+#if !defined(_WIN32)
+            const std::string dl = "python3 - <<'PY'\n" + pyBody + "PY\n";
             if (std::system(dl.c_str()) != 0) {
-                m_messages.push_back({"error", "Failed to install bundle: " + bundleUrl});
+                m_messages.push_back({"error", "Failed to install bundle (download or sha256 mismatch): " + bundleUrl});
                 return;
             }
 #else
@@ -2587,18 +2644,13 @@ void App::DrawMarketplacePanel() {
                 const std::filesystem::path scriptPath = targetRoot / "install_bundle.py";
                 {
                     std::ofstream sc(scriptPath, std::ios::trunc);
-                    sc << "import urllib.request, zipfile, os\n"
-                       << "req = urllib.request.Request(" << Json(bundleUrl).dump() << ", headers={'User-Agent': 'a-ui'})\n"
-                       << "open(" << Json(zipPath.string()).dump() << ", 'wb').write(urllib.request.urlopen(req, timeout=60).read())\n"
-                       << "with zipfile.ZipFile(" << Json(zipPath.string()).dump() << ", 'r') as zf:\n"
-                       << "    zf.extractall(" << Json(targetRoot.string()).dump() << ")\n"
-                       << "os.remove(" << Json(zipPath.string()).dump() << ")\n";
+                    sc << pyBody;
                 }
                 ran = RunHiddenProcessWindows("\"" + bundledPy.string() + "\" \"" + scriptPath.string() + "\"", nullptr, exitCode);
                 std::filesystem::remove(scriptPath, bec);
             }
             if (!ran || exitCode != 0) {
-                m_messages.push_back({"error", "Failed to install bundle: " + bundleUrl});
+                m_messages.push_back({"error", "Failed to install bundle (download or sha256 mismatch): " + bundleUrl});
                 return;
             }
 #endif
@@ -3096,6 +3148,7 @@ bool DownloadRuntimeTemplate(const std::string& targetOs,
 Json App::BuildStandaloneApp(const std::string& appName,
                              const std::filesystem::path& outDir,
                              const std::string& targetOs,
+                             const std::string& iconPath,
                              int width,
                              int height,
                              bool showChat,
@@ -3166,13 +3219,28 @@ Json App::BuildStandaloneApp(const std::string& appName,
     const fs::path appContentDir = targetDir / "app";
     CopyFilteredTree(m_options.workspace, appContentDir, true, includeData, copiedFiles);
 
+    // Copy optional icon into app/icon.png
+    std::string manifestIcon;
+    if (!iconPath.empty()) {
+        const fs::path srcIcon(iconPath);
+        std::error_code iec;
+        if (fs::is_regular_file(srcIcon, iec)) {
+            fs::create_directories(appContentDir, iec);
+            fs::copy_file(srcIcon, appContentDir / "icon.png", fs::copy_options::overwrite_existing, iec);
+            if (!iec) {
+                manifestIcon = "app/icon.png";
+                ++copiedFiles;
+            }
+        }
+    }
+
     // Emit standalone app.json manifest
     char accentHex[10] = {};
     std::snprintf(accentHex, sizeof(accentHex), "#%02x%02x%02x",
                   static_cast<int>(m_theme.accent[0] * 255.0f + 0.5f),
                   static_cast<int>(m_theme.accent[1] * 255.0f + 0.5f),
                   static_cast<int>(m_theme.accent[2] * 255.0f + 0.5f));
-    const Json manifest = {
+    Json manifest = {
         {"name", safeName},
         {"workspace", "app"},
         {"width", std::max(320, width)},
@@ -3184,6 +3252,7 @@ Json App::BuildStandaloneApp(const std::string& appName,
         {"enableAgent", enableAgent},
         {"offerRegister", false},
     };
+    if (!manifestIcon.empty()) manifest["icon"] = manifestIcon;
     {
         std::ofstream out(targetDir / "app.json", std::ios::trunc);
         if (!out) {
@@ -3264,6 +3333,7 @@ void App::DrawBuildAppModal() {
         }
         ImGui::InputText("App Name", &m_buildName);
         ImGui::InputText("Output Folder", &m_buildOutDir);
+        ImGui::InputText("Icon PNG (optional)", &m_buildIconPath);
         ImGui::SetNextItemWidth(110.0f);
         ImGui::InputInt("Width", &m_buildWidth);
         ImGui::SameLine();
@@ -3297,6 +3367,7 @@ void App::DrawBuildAppModal() {
                 m_buildName,
                 m_buildOutDir,
                 kOsKeys[m_buildTargetOs],
+                m_buildIconPath,
                 m_buildWidth,
                 m_buildHeight,
                 m_buildShowChat,
@@ -3491,6 +3562,146 @@ void App::DrawExportMarketModal() {
         ImGui::SameLine();
         if (ImGui::Button("Close", ImVec2(100.0f, 0.0f))) {
             m_showExportMarketModal = false;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+}
+
+Json App::ScaffoldNewApp(const std::string& id,
+                            const std::string& title,
+                            bool withService,
+                            bool withManifest) {
+    namespace fs = std::filesystem;
+    std::string cleanId;
+    for (char c : id) {
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+            cleanId.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+        } else if (c == ' ') {
+            cleanId.push_back('_');
+        }
+    }
+    if (cleanId.empty()) return {{"ok", false}, {"error", "Invalid app id"}};
+    const std::string displayTitle = title.empty() ? cleanId : title;
+
+    std::error_code ec;
+    const fs::path modsDir = m_options.workspace / "mods";
+    fs::create_directories(modsDir, ec);
+    const fs::path modPath = modsDir / (cleanId + ".py");
+    {
+        std::ofstream out(modPath, std::ios::trunc);
+        if (!out) return {{"ok", false}, {"error", "Failed to write " + modPath.string()}};
+        out << "\"\"\"\n"
+            << "name: " << displayTitle << "\n"
+            << "id: " << cleanId << "\n"
+            << "version: 0.1.0\n"
+            << "description: " << displayTitle << " app for A-UI.\n"
+            << "author: Local\n"
+            << "\"\"\"\n\n"
+            << "import aui\n"
+            << "from aui import ui\n\n"
+            << "aui.state.setdefault('count', 0)\n\n"
+            << "def draw():\n"
+            << "    ui.text(" << Json(displayTitle).dump() << ")\n"
+            << "    ui.separator()\n"
+            << "    if ui.button('Click me'):\n"
+            << "        aui.state['count'] += 1\n"
+            << "    ui.value('Count', str(aui.state['count']))\n\n"
+            << "aui.panel(" << Json(displayTitle).dump() << ", draw)\n";
+    }
+
+    std::string servicePath;
+    if (withService) {
+        const fs::path svcDir = m_options.workspace / "services";
+        fs::create_directories(svcDir, ec);
+        const std::string scriptName = cleanId + "_worker.py";
+        {
+            std::ofstream s(svcDir / scriptName, std::ios::trunc);
+            s << "import json, time\n"
+              << "from pathlib import Path\n"
+              << "out = Path('" << cleanId << "_status.json')\n"
+              << "out.write_text(json.dumps({'updatedAt': time.time(), 'ok': True}))\n";
+        }
+        const Json svcJson = {
+            {"name", cleanId + "-worker"},
+            {"command", "python3"},
+            {"args", Json::array({scriptName})},
+            {"cwd", ""},
+            {"intervalSeconds", 60.0},
+            {"autoStart", true},
+        };
+        const fs::path mPath = svcDir / (cleanId + "-worker.json");
+        std::ofstream m(mPath, std::ios::trunc);
+        m << svcJson.dump(2) << "\n";
+        servicePath = mPath.string();
+    }
+
+    std::string manifestPath;
+    if (withManifest) {
+        const Json appManifest = {
+            {"name", displayTitle},
+            {"workspace", "app"},
+            {"width", 1280},
+            {"height", 780},
+            {"showChat", false},
+            {"showWorkbench", false},
+            {"showMenuBar", true},
+            {"enableAgent", false},
+            {"offerRegister", false},
+        };
+        const fs::path aPath = m_options.workspace / "app.json";
+        std::ofstream a(aPath, std::ios::trunc);
+        a << appManifest.dump(2) << "\n";
+        manifestPath = aPath.string();
+    }
+
+    m_mods.ReloadAll();
+    if (withService) m_services.LoadAll();
+    return {
+        {"ok", true},
+        {"id", cleanId},
+        {"modPath", modPath.string()},
+        {"servicePath", servicePath},
+        {"manifestPath", manifestPath},
+    };
+}
+
+void App::DrawNewAppModal() {
+    if (m_openNewAppPopup) {
+        ImGui::OpenPopup("New App / Mod");
+        m_openNewAppPopup = false;
+    }
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(480.0f, 0.0f), ImGuiCond_Appearing);
+    if (ImGui::BeginPopupModal("New App / Mod", &m_showNewAppModal, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextWrapped("Scaffold a new marketplace-compatible mod inside this workspace.");
+        ImGui::Separator();
+        ImGui::InputText("ID", &m_newAppId);
+        ImGui::InputText("Title", &m_newAppTitle);
+        ImGui::Checkbox("Include background service worker", &m_newAppWithService);
+        ImGui::Checkbox("Write default app.json template", &m_newAppWithManifest);
+        if (!m_newAppStatus.empty()) {
+            ImGui::Spacing();
+            const ImVec4 col = m_newAppStatusOk
+                ? ImVec4(0.30f, 0.85f, 0.55f, 1.0f)
+                : ImVec4(0.95f, 0.40f, 0.40f, 1.0f);
+            ImGui::PushStyleColor(ImGuiCol_Text, col);
+            ImGui::TextWrapped("%s", m_newAppStatus.c_str());
+            ImGui::PopStyleColor();
+        }
+        ImGui::Spacing();
+        ImGui::Separator();
+        if (ImGui::Button("Create", ImVec2(110.0f, 0.0f))) {
+            const Json res = ScaffoldNewApp(m_newAppId, m_newAppTitle, m_newAppWithService, m_newAppWithManifest);
+            m_newAppStatusOk = res.value("ok", false);
+            m_newAppStatus = m_newAppStatusOk
+                ? ("Created " + res.value("modPath", ""))
+                : ("Failed: " + res.value("error", "unknown error"));
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Close", ImVec2(100.0f, 0.0f))) {
+            m_showNewAppModal = false;
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();
@@ -3750,6 +3961,11 @@ void App::DrawDockspace(const char*) {
             ImGui::EndMenu();
         }
         if (ImGui::BeginMenu("Workspace")) {
+            if (ImGui::MenuItem("New App / Mod...")) {
+                m_newAppStatus.clear();
+                m_showNewAppModal = true;
+                m_openNewAppPopup = true;
+            }
             if (ImGui::MenuItem("Build Standalone App...")) {
                 if (m_buildName.empty() || m_buildName == "." || m_buildName == "..") {
                     std::error_code wec;
@@ -4466,6 +4682,12 @@ void App::DrawModsPanel() {
             ImGui::Text("%s [%s]", name.c_str(), state.c_str());
             if (!err.empty()) {
                 ImGui::TextColored(ImVec4(0.95f, 0.38f, 0.38f, 1.0f), "  %s", err.c_str());
+                ImGui::PushID(name.c_str());
+                if (ImGui::SmallButton("Ask Agent to Fix")) {
+                    m_input = "Fix the error in mod `" + name + "` (`workspace/mods/" + name + ".py`):\n```\n" + err + "\n```";
+                    SubmitPrompt();
+                }
+                ImGui::PopID();
             }
         }
     }

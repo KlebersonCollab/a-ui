@@ -15,9 +15,11 @@ bool IsValidName(const std::string& name) {
 } // namespace
 
 void ServiceSupervisor::Configure(const std::filesystem::path& servicesDir,
-                                  const std::filesystem::path& globalServicesDir) {
+                                  const std::filesystem::path& globalServicesDir,
+                                  const std::filesystem::path& pythonExe) {
     m_servicesDir = servicesDir;
     m_globalServicesDir = globalServicesDir;
+    m_pythonExe = pythonExe;
     std::error_code ec;
     if (!m_servicesDir.empty()) std::filesystem::create_directories(m_servicesDir, ec);
     if (!m_globalServicesDir.empty()) std::filesystem::create_directories(m_globalServicesDir, ec);
@@ -95,13 +97,22 @@ void ServiceSupervisor::AppendLog(ManagedService& svc, const std::string& line) 
 void ServiceSupervisor::Launch(ManagedService& svc) {
     const std::filesystem::path defaultCwd = svc.originDir.empty() ? m_servicesDir : svc.originDir;
     const std::filesystem::path cwd = svc.spec.cwd.empty() ? defaultCwd : std::filesystem::path(svc.spec.cwd);
-    if (svc.process->Start(svc.spec.command, svc.spec.args, cwd)) {
+    std::string cmd = svc.spec.command;
+#if defined(_WIN32)
+    if ((cmd == "python3" || cmd == "python") && !m_pythonExe.empty()) {
+        std::error_code pec;
+        if (std::filesystem::is_regular_file(m_pythonExe, pec)) {
+            cmd = m_pythonExe.string();
+        }
+    }
+#endif
+    if (svc.process->Start(cmd, svc.spec.args, cwd)) {
         svc.state = "running";
         svc.lastRun = std::chrono::steady_clock::now();
         ++svc.runCount;
     } else {
         svc.state = "error";
-        AppendLog(svc, "Failed to start: " + svc.spec.command);
+        AppendLog(svc, "Failed to start: " + cmd);
     }
 }
 

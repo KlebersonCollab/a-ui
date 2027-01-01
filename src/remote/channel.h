@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdint>
 #include <functional>
 #include <json.hpp>
 #include <string>
@@ -29,7 +30,7 @@ public:
 
 private:
     std::string m_socketPath;
-    int m_listenFd = -1;
+    intptr_t m_listenFd = -1;
 };
 
 } // namespace aui
