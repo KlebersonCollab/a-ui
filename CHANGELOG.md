@@ -2,6 +2,10 @@
 
 All notable changes to A-UI are documented here.
 
+## [v0.2.2] - 2027-01-01
+- fix(mcp): auto-resolve underscore operation aliases (e.g. `mod_list` -> `mod.list`) in `aui_mcp.py`
+- docs(mcp): add `FAST UI TESTING RULE` to `python/aui_mcp.py` and `src/agent/acp_link.cpp` to batch UI tests in a single `aui_exec` call
+
 ## [v0.2.1] - 2027-01-01
 - fix(release): build GitHub Release binaries with `-Dcpu=baseline` to prevent `SIGILL` (illegal instruction) crashes on CPUs older/different from the Actions runner
 
