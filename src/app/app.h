@@ -101,6 +101,9 @@ private:
     std::string m_input;
     std::string m_activeChatId;
     std::string m_activeChatTitle;
+    mutable Json m_cachedChats = Json::array();
+    mutable std::chrono::steady_clock::time_point m_lastChatListRefresh{};
+    mutable bool m_chatsDirty = true;
     std::string m_activeProvider = "antigravity";
     std::string m_savedMode;
     std::string m_savedModel;

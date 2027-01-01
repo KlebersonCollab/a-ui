@@ -237,6 +237,7 @@ void App::SaveActiveChat() const {
     };
     std::ofstream out(dir / (m_activeChatId + ".json"), std::ios::trunc);
     if (out) out << j.dump(2) << "\n";
+    m_chatsDirty = true;
 }
 
 std::string App::ChatTitleOf(const std::string& chatId) const {
@@ -253,23 +254,35 @@ std::string App::ChatTitleOf(const std::string& chatId) const {
 }
 
 Json App::ListChats() const {
+    const auto now = std::chrono::steady_clock::now();
+    if (!m_chatsDirty && (now - m_lastChatListRefresh) < std::chrono::seconds(2)) {
+        // Keep active flag fresh without touching disk.
+        for (Json& item : m_cachedChats) {
+            item["active"] = (item.value("id", "") == m_activeChatId);
+        }
+        return m_cachedChats;
+    }
     Json list = Json::array();
     std::error_code ec;
     const std::filesystem::path dir = m_options.workspace / "chats";
-    if (!std::filesystem::is_directory(dir, ec)) return list;
-    for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
-        if (!entry.is_regular_file() || entry.path().extension() != ".json") continue;
-        const std::string id = entry.path().stem().string();
-        const std::filesystem::path mediaDir = dir / "media" / id;
-        const bool hasMedia = std::filesystem::is_directory(mediaDir, ec);
-        list.push_back({
-            {"id", id},
-            {"title", ChatTitleOf(id)},
-            {"active", id == m_activeChatId},
-            {"hasMedia", hasMedia},
-        });
+    if (std::filesystem::is_directory(dir, ec)) {
+        for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+            if (!entry.is_regular_file() || entry.path().extension() != ".json") continue;
+            const std::string id = entry.path().stem().string();
+            const std::filesystem::path mediaDir = dir / "media" / id;
+            const bool hasMedia = std::filesystem::is_directory(mediaDir, ec);
+            list.push_back({
+                {"id", id},
+                {"title", ChatTitleOf(id)},
+                {"active", id == m_activeChatId},
+                {"hasMedia", hasMedia},
+            });
+        }
     }
-    return list;
+    m_cachedChats = std::move(list);
+    m_lastChatListRefresh = now;
+    m_chatsDirty = false;
+    return m_cachedChats;
 }
 
 bool App::DeleteChat(const std::string& chatId, std::string& error) {
