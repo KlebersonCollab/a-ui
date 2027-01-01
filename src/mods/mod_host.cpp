@@ -3,6 +3,7 @@
 #include "platform/gpu.h"
 #include "ui/viewport3d.h"
 #include "ui/code_view.h"
+#include "ui/theme.h"
 #include "imgui.h"
 #include "misc/cpp/imgui_stdlib.h"
 #include <algorithm>
@@ -59,6 +60,15 @@ struct LiveEventHandler {
     PyObject* fn = nullptr; // owned reference
 };
 
+struct ModSettingDef {
+    std::string modName;
+    std::string key;
+    std::string label;
+    std::string kind; // "text", "bool", "number", "choice"
+    Json defaultValue;
+    std::vector<std::string> choices;
+};
+
 struct LiveMod {
     std::string name;
     std::filesystem::path path;
@@ -70,6 +80,7 @@ struct LiveMod {
     std::vector<LivePanel> panels;
     std::vector<LiveCommand> commands;
     std::vector<LiveEventHandler> handlers;
+    std::vector<ModSettingDef> settings;
 };
 
 ModHost::OperationCaller g_caller;
@@ -77,9 +88,11 @@ ModHost::LogCallback g_logger;
 std::vector<LiveMod> g_mods;
 std::string g_loadingMod;
 std::map<std::string, bool> g_savedPanelStates;
+Json g_modSettingValues = Json::object();
 std::vector<LivePanel> g_stagingPanels;
 std::vector<LiveCommand> g_stagingCommands;
 std::vector<LiveEventHandler> g_stagingHandlers;
+std::vector<ModSettingDef> g_stagingSettings;
 bool g_inPanel = false;
 std::string g_panelTitle;
 
@@ -188,6 +201,40 @@ PyObject* NativeOn(PyObject*, PyObject* args) {
     p_Py_IncRef(fn);
     g_stagingHandlers.push_back({event, fn});
     return IncNone();
+}
+
+PyObject* NativeSetting(PyObject*, PyObject* args) {
+    if (p_PyTuple_Size(args) < 5) return p_PyUnicode_FromString("{}");
+    const std::string key = PyToStr(p_PyTuple_GetItem(args, 0));
+    const std::string label = PyToStr(p_PyTuple_GetItem(args, 1));
+    const std::string kind = PyToStr(p_PyTuple_GetItem(args, 2));
+    const std::string rawDefault = PyToStr(p_PyTuple_GetItem(args, 3));
+    const std::string rawChoices = PyToStr(p_PyTuple_GetItem(args, 4));
+    Json defVal = Json::object();
+    try { defVal = Json::parse(rawDefault); } catch (...) { defVal = rawDefault; }
+    std::vector<std::string> choices;
+    std::istringstream iss(rawChoices);
+    std::string c;
+    while (std::getline(iss, c)) if (!c.empty()) choices.push_back(c);
+
+    g_stagingSettings.push_back({g_loadingMod, key, label, kind, defVal, std::move(choices)});
+    if (!g_modSettingValues.contains(g_loadingMod) || !g_modSettingValues[g_loadingMod].is_object()) {
+        g_modSettingValues[g_loadingMod] = Json::object();
+    }
+    if (!g_modSettingValues[g_loadingMod].contains(key)) {
+        g_modSettingValues[g_loadingMod][key] = defVal;
+    }
+    return p_PyUnicode_FromString(g_modSettingValues[g_loadingMod][key].dump().c_str());
+}
+
+PyObject* NativeGetSetting(PyObject*, PyObject* args) {
+    if (p_PyTuple_Size(args) < 2) return p_PyUnicode_FromString("null");
+    const std::string modName = PyToStr(p_PyTuple_GetItem(args, 0));
+    const std::string key = PyToStr(p_PyTuple_GetItem(args, 1));
+    if (g_modSettingValues.contains(modName) && g_modSettingValues[modName].contains(key)) {
+        return p_PyUnicode_FromString(g_modSettingValues[modName][key].dump().c_str());
+    }
+    return p_PyUnicode_FromString("null");
 }
 
 PyObject* NativeLog(PyObject*, PyObject* args) {
@@ -533,10 +580,41 @@ PyObject* NativeUiDiffView(PyObject*, PyObject* args) {
     return IncNone();
 }
 
+PyObject* NativeUiCodeEditor(PyObject*, PyObject* args) {
+    if (!g_inPanel || p_PyTuple_Size(args) < 4) {
+        PyObject* tup = p_PyTuple_New(2);
+        p_PyTuple_SetItem(tup, 0, p_PyUnicode_FromString(""));
+        p_PyTuple_SetItem(tup, 1, p_PyBool_FromLong(0));
+        return tup;
+    }
+    const std::string id = PyToStr(p_PyTuple_GetItem(args, 0));
+    std::string text = PyToStr(p_PyTuple_GetItem(args, 1));
+    const float w = static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 2)));
+    const float h = static_cast<float>(p_PyFloat_AsDouble(p_PyTuple_GetItem(args, 3)));
+
+    ImFont* mono = GetFonts().mono;
+    if (mono) ImGui::PushFont(mono);
+    ImGui::PushStyleColor(ImGuiCol_FrameBg, IM_COL32(20, 21, 23, 255));
+    ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(212, 216, 224, 255));
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(12.0f, 8.0f));
+    const ImGuiInputTextFlags flags = ImGuiInputTextFlags_AllowTabInput;
+    const bool changed = ImGui::InputTextMultiline(id.c_str(), &text, ImVec2(w, h), flags);
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor(2);
+    if (mono) ImGui::PopFont();
+
+    PyObject* tup = p_PyTuple_New(2);
+    p_PyTuple_SetItem(tup, 0, p_PyUnicode_FromString(text.c_str()));
+    p_PyTuple_SetItem(tup, 1, p_PyBool_FromLong(changed ? 1 : 0));
+    return tup;
+}
+
 PyMethodDef g_nativeMethods[] = {
     {"panel", NativePanel, kPyMethVarArgs, nullptr},
     {"command", NativeCommand, kPyMethVarArgs, nullptr},
     {"on", NativeOn, kPyMethVarArgs, nullptr},
+    {"setting", NativeSetting, kPyMethVarArgs, nullptr},
+    {"get_setting", NativeGetSetting, kPyMethVarArgs, nullptr},
     {"log", NativeLog, kPyMethVarArgs, nullptr},
     {"call", NativeCall, kPyMethVarArgs, nullptr},
     {"ui_text", NativeUiText, kPyMethVarArgs, nullptr},
@@ -565,6 +643,7 @@ PyMethodDef g_nativeMethods[] = {
     {"ui_pop_color", NativeUiPopColor, kPyMethVarArgs, nullptr},
     {"ui_code_view", NativeUiCodeView, kPyMethVarArgs, nullptr},
     {"ui_diff_view", NativeUiDiffView, kPyMethVarArgs, nullptr},
+    {"ui_code_editor", NativeUiCodeEditor, kPyMethVarArgs, nullptr},
     {"ui_begin_child", NativeUiBeginChild, kPyMethVarArgs, nullptr},
     {"ui_end_child", NativeUiEndChild, kPyMethVarArgs, nullptr},
 };
@@ -686,6 +765,7 @@ bool LoadModFile(const std::filesystem::path& path, std::string& error) {
     g_stagingPanels.clear();
     g_stagingCommands.clear();
     g_stagingHandlers.clear();
+    g_stagingSettings.clear();
 
     // Execute inside a fresh module dict using exec(compile(src, path, 'exec'), ns)
     PyObject* builtins = p_PyImport_ImportModule("builtins");
@@ -773,6 +853,7 @@ bool LoadModFile(const std::filesystem::path& path, std::string& error) {
     }
     existing->commands = std::move(g_stagingCommands);
     existing->handlers = std::move(g_stagingHandlers);
+    existing->settings = std::move(g_stagingSettings);
     existing->state = "running";
     existing->lastError.clear();
     if (g_logger) g_logger("info", "Loaded mod '" + modName + "' (" + std::to_string(existing->panels.size()) + " panel(s))");
@@ -967,6 +1048,60 @@ Json ModHost::GetPanelStates() const {
         for (const LivePanel& panel : mod.panels) out[panel.title] = panel.open;
     }
     return out;
+}
+
+void ModHost::SetModSettings(const Json& settings) {
+    if (settings.is_object()) g_modSettingValues = settings;
+}
+
+Json ModHost::GetModSettings() const {
+    return g_modSettingValues;
+}
+
+bool ModHost::DrawModSettingsSections(std::string& selectedCategory, bool& changed) {
+    bool drewSelected = false;
+    for (const LiveMod& mod : g_mods) {
+        if (mod.settings.empty()) continue;
+        const std::string cat = "mod:" + mod.name;
+        if (selectedCategory != cat) continue;
+        drewSelected = true;
+        ImGui::TextDisabled("Mod Settings — %s", mod.name.c_str());
+        ImGui::Separator();
+        for (const ModSettingDef& def : mod.settings) {
+            Json& val = g_modSettingValues[mod.name][def.key];
+            if (def.kind == "bool") {
+                bool b = val.is_boolean() ? val.get<bool>() : false;
+                if (ImGui::Checkbox(def.label.c_str(), &b)) {
+                    val = b;
+                    changed = true;
+                }
+            } else if (def.kind == "number") {
+                float num = val.is_number() ? val.get<float>() : 0.0f;
+                if (ImGui::InputFloat(def.label.c_str(), &num)) {
+                    val = num;
+                    changed = true;
+                }
+            } else if (def.kind == "choice" && !def.choices.empty()) {
+                std::string cur = val.is_string() ? val.get<std::string>() : def.choices.front();
+                if (ImGui::BeginCombo(def.label.c_str(), cur.c_str())) {
+                    for (const std::string& ch : def.choices) {
+                        if (ImGui::Selectable(ch.c_str(), ch == cur)) {
+                            val = ch;
+                            changed = true;
+                        }
+                    }
+                    ImGui::EndCombo();
+                }
+            } else {
+                std::string str = val.is_string() ? val.get<std::string>() : def.defaultValue.dump();
+                if (ImGui::InputText(def.label.c_str(), &str)) {
+                    val = str;
+                    changed = true;
+                }
+            }
+        }
+    }
+    return drewSelected;
 }
 
 void ModHost::EmitEvent(const std::string& event, const Json& payload) {

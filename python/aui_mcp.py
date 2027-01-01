@@ -50,6 +50,7 @@ Available widgets in `aui.ui` (call only inside draw_fn):
 EVENTS (decoupled automation without burning tokens):
   aui.on(event, handler)           # handler receives a JSON string payload
   aui.emit(event, **payload)       # wake any mod subscribed to `event`
+  aui.setting(key, label, default, kind="text", choices=None)  # register mod setting in Settings UI (kinds: text/bool/number/choice)
   Built-in events: "chat_message", "mod_loaded", "frame"
 
 EXTRA TOOLS:

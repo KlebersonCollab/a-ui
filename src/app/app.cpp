@@ -262,6 +262,9 @@ void App::LoadState() {
         if (s.contains("modPanels") && s["modPanels"].is_object()) {
             m_mods.SetPanelStates(s["modPanels"]);
         }
+        if (s.contains("modSettings") && s["modSettings"].is_object()) {
+            m_mods.SetModSettings(s["modSettings"]);
+        }
         if (s.contains("accent") && s["accent"].is_string()) {
             ParseHexColor(s["accent"].get<std::string>(), m_theme.accent);
         }
@@ -304,6 +307,7 @@ void App::SaveState() const {
             {"mods", m_showMods},
         }},
         {"modPanels", m_mods.GetPanelStates()},
+        {"modSettings", m_mods.GetModSettings()},
         {"accent", std::string(hex)},
         {"provider", m_activeProvider},
         {"mode", modeToSave},
@@ -1084,47 +1088,76 @@ void App::Draw(const char* gpuBackend) {
 }
 
 void App::DrawSettingsPanel() {
-    ImGui::SetNextWindowSize(ImVec2(460.0f, 420.0f), ImGuiCond_FirstUseEver);
+    static std::string selected = "Appearance";
+    ImGui::SetNextWindowSize(ImVec2(640.0f, 440.0f), ImGuiCond_FirstUseEver);
     ImGui::Begin("Settings", &m_showSettings);
 
-    ImGui::TextColored(ImVec4(m_theme.accent[0], m_theme.accent[1], m_theme.accent[2], 1.0f), "Appearance");
-    ImGui::Separator();
-    if (ImGui::ColorEdit3("Accent color", m_theme.accent)) {
-        ApplyTheme(m_theme);
-        SaveState();
+    // Left category sidebar (VS Code style)
+    ImGui::BeginChild("SettingsCategories", ImVec2(170.0f, 0.0f), ImGuiChildFlags_Borders);
+    for (const char* cat : {"Appearance", "Agent", "Updates", "Paths & Runtime"}) {
+        if (ImGui::Selectable(cat, selected == cat)) selected = cat;
     }
-
-    ImGui::Spacing();
-    ImGui::TextColored(ImVec4(m_theme.accent[0], m_theme.accent[1], m_theme.accent[2], 1.0f), "Agent");
-    ImGui::Separator();
-    ImGui::TextDisabled("Provider: %s", m_activeProvider.c_str());
-    if (m_agent) {
-        ImGui::TextDisabled("Model: %s", m_agent->CurrentModel().empty() ? "(default)" : m_agent->CurrentModel().c_str());
-        bool bypass = m_agent->BypassPermissions();
-        if (ImGui::Checkbox("Bypass permissions (auto-allow tools)", &bypass)) {
-            m_savedBypass = bypass;
-            m_agent->SetBypassPermissions(bypass);
-            SaveState();
+    const Json modList = m_mods.DescribeMods();
+    if (!modList.empty()) {
+        ImGui::Spacing();
+        ImGui::TextDisabled("MODS");
+        ImGui::Separator();
+        for (const Json& mod : modList) {
+            const std::string name = mod.value("name", "");
+            const std::string cat = "mod:" + name;
+            if (ImGui::Selectable(name.c_str(), selected == cat)) selected = cat;
         }
     }
+    ImGui::EndChild();
 
-    ImGui::Spacing();
-    ImGui::TextColored(ImVec4(m_theme.accent[0], m_theme.accent[1], m_theme.accent[2], 1.0f), "Updates (GitHub Releases)");
-    ImGui::Separator();
-    if (ImGui::InputTextWithHint("GitHub repo", "owner/a-ui", &m_githubRepo)) {
-        SaveState();
+    ImGui::SameLine();
+
+    // Right settings page
+    ImGui::BeginChild("SettingsBody", ImVec2(0.0f, 0.0f), false);
+    if (selected == "Appearance") {
+        ImGui::TextColored(ImVec4(m_theme.accent[0], m_theme.accent[1], m_theme.accent[2], 1.0f), "Appearance");
+        ImGui::Separator();
+        if (ImGui::ColorEdit3("Accent color", m_theme.accent)) {
+            ApplyTheme(m_theme);
+            SaveState();
+        }
+    } else if (selected == "Agent") {
+        ImGui::TextColored(ImVec4(m_theme.accent[0], m_theme.accent[1], m_theme.accent[2], 1.0f), "Agent");
+        ImGui::Separator();
+        ImGui::TextDisabled("Provider: %s", m_activeProvider.c_str());
+        if (m_agent) {
+            ImGui::TextDisabled("Model: %s", m_agent->CurrentModel().empty() ? "(default)" : m_agent->CurrentModel().c_str());
+            bool bypass = m_agent->BypassPermissions();
+            if (ImGui::Checkbox("Bypass permissions (auto-allow tools)", &bypass)) {
+                m_savedBypass = bypass;
+                m_agent->SetBypassPermissions(bypass);
+                SaveState();
+            }
+        }
+    } else if (selected == "Updates") {
+        ImGui::TextColored(ImVec4(m_theme.accent[0], m_theme.accent[1], m_theme.accent[2], 1.0f), "Updates (GitHub Releases)");
+        ImGui::Separator();
+        if (ImGui::InputTextWithHint("GitHub repo", "owner/a-ui", &m_githubRepo)) {
+            SaveState();
+        }
+        ImGui::TextDisabled("Current version: v0.1.0");
+    } else if (selected == "Paths & Runtime") {
+        ImGui::TextColored(ImVec4(m_theme.accent[0], m_theme.accent[1], m_theme.accent[2], 1.0f), "Paths & Runtime");
+        ImGui::Separator();
+        ImGui::TextDisabled("Workspace: %s", m_options.workspace.string().c_str());
+        ImGui::TextDisabled("Local mods: %s", (m_options.workspace / "mods").string().c_str());
+        ImGui::TextDisabled("Services: %s", (m_options.workspace / "services").string().c_str());
+        ImGui::TextDisabled("MCP socket: %s", m_channel.SocketPath().empty() ? "(off)" : m_channel.SocketPath().c_str());
+        ImGui::TextDisabled("Python 3.14 mods host: %s", m_mods.IsReady() ? "active" : "inactive");
+        ImGui::TextDisabled("Exposed operations: %zu", m_registry.All().size());
+    } else {
+        bool changed = false;
+        if (!m_mods.DrawModSettingsSections(selected, changed)) {
+            ImGui::TextDisabled("This mod has not registered settings yet via `aui.setting(...)`.");
+        }
+        if (changed) SaveState();
     }
-    ImGui::TextDisabled("Current version: v0.1.0");
-
-    ImGui::Spacing();
-    ImGui::TextColored(ImVec4(m_theme.accent[0], m_theme.accent[1], m_theme.accent[2], 1.0f), "Paths & Runtime");
-    ImGui::Separator();
-    ImGui::TextDisabled("Workspace: %s", m_options.workspace.string().c_str());
-    ImGui::TextDisabled("Local mods: %s", (m_options.workspace / "mods").string().c_str());
-    ImGui::TextDisabled("Services: %s", (m_options.workspace / "services").string().c_str());
-    ImGui::TextDisabled("MCP socket: %s", m_channel.SocketPath().empty() ? "(off)" : m_channel.SocketPath().c_str());
-    ImGui::TextDisabled("Python 3.14 mods host: %s", m_mods.IsReady() ? "active" : "inactive");
-    ImGui::TextDisabled("Exposed operations: %zu", m_registry.All().size());
+    ImGui::EndChild();
 
     ImGui::End();
 }

@@ -63,6 +63,10 @@ public:
     Json GetPanelStates() const;
     /// Dispatches an event to all subscribed Python mod handlers (`aui.on(event, fn)`).
     void EmitEvent(const std::string& event, const Json& payload = Json::object());
+    /// Persisted VS Code-style mod settings (`modName -> key -> value`) rendered inside Settings panel.
+    void SetModSettings(const Json& settings);
+    Json GetModSettings() const;
+    bool DrawModSettingsSections(std::string& selectedCategory, bool& changed);
     /// Forces a reload of all mods or a single named mod.
     void ReloadAll();
     bool ReloadMod(const std::string& name, std::string& error);

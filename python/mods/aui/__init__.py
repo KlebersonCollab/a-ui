@@ -19,7 +19,7 @@ from . import ui
 
 state = {}
 
-__all__ = ["panel", "command", "on", "emit", "call", "log", "warn", "state", "ui"]
+__all__ = ["panel", "command", "on", "emit", "setting", "get_setting", "call", "log", "warn", "state", "ui"]
 
 
 def _set_state(new_state):
@@ -45,6 +45,21 @@ def on(event, handler):
 def emit(event, **payload):
     """Emit an event through A-UI's event bus to wake subscribed mods."""
     return call("event.emit", event=str(event), payload=payload)
+
+
+def setting(key, label, default, kind="text", choices=None):
+    """Register a VS Code-style setting for this mod inside A-UI's Settings panel and return its current value."""
+    raw_choices = "\n".join(str(c) for c in (choices or []))
+    raw = _aui.setting(str(key), str(label), str(kind), json.dumps(default), raw_choices)
+    return json.loads(raw) if raw else default
+
+
+def get_setting(key, default=None):
+    """Read a persisted setting value for this mod."""
+    mod_name = state.get("__mod_name__", "")
+    raw = _aui.get_setting(str(mod_name), str(key))
+    val = json.loads(raw) if raw else None
+    return default if val is None else val
 
 
 def call(operation, **params):
