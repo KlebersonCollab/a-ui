@@ -101,6 +101,24 @@ pub fn build(b: *std.Build) void {
         .root_module = module,
     });
     b.installArtifact(exe);
+
+    // Companion updater binary (`aui-update`), mirroring NextEditor's `nextupdate`.
+    const update_mod = b.createModule(.{
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .link_libcpp = true,
+    });
+    update_mod.addCSourceFiles(.{
+        .root = b.path("src"),
+        .files = &.{"update/update_main.cpp"},
+        .flags = &cpp_flags,
+    });
+    const update_exe = b.addExecutable(.{
+        .name = "aui-update",
+        .root_module = update_mod,
+    });
+    b.installArtifact(update_exe);
     b.installDirectory(.{
         .source_dir = b.path("python"),
         .install_dir = .bin,

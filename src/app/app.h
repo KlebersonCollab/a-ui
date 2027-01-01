@@ -28,6 +28,7 @@ struct PermissionPrompt {
 struct RuntimeOptions {
     std::filesystem::path workspace = "workspace";
     std::filesystem::path appDir = ".";
+    std::filesystem::path exePath;
     bool safeMode = false;
 };
 
@@ -51,7 +52,11 @@ public:
     ServiceSupervisor& Services() { return m_services; }
     const std::string& SocketPath() const { return m_channel.SocketPath(); }
 
+    bool IsRestartRequested() const { return m_restartRequested; }
+
 private:
+    void CheckForBuildUpdate();
+    void TriggerRestartToUpdate();
     std::filesystem::path FindPythonFile(const std::filesystem::path& rel) const;
     void LoadState();
     void SaveState() const;
@@ -93,6 +98,10 @@ private:
     std::string m_paletteFilter;
     bool m_savedBypass = false;
     bool m_showPalette = false;
+    bool m_updateAvailable = false;
+    bool m_restartRequested = false;
+    std::filesystem::file_time_type m_startedExeTime{};
+    std::chrono::steady_clock::time_point m_lastUpdateCheck{};
     std::string m_selectedServiceLogs;
     bool m_runtimeStarted = false;
     bool m_streamingAssistant = false;

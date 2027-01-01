@@ -101,6 +101,7 @@ int main(int argc, char** argv) {
     std::error_code ec;
     const std::filesystem::path exePath = std::filesystem::weakly_canonical(std::filesystem::path(argv[0]), ec);
     if (!ec && !exePath.empty()) {
+        options.exePath = exePath;
         options.appDir = exePath.parent_path();
     }
 
@@ -122,7 +123,7 @@ int main(int argc, char** argv) {
 
     aui::ApplyTheme(app.Theme());
 
-    while (window->PollEvents()) {
+    while (window->PollEvents() && !app.IsRestartRequested()) {
         window->BeginFrame();
         app.Draw(window->BackendName());
         const auto& bg = app.Theme().bg;

@@ -53,6 +53,10 @@ App::App(RuntimeOptions options) : m_options(std::move(options)) {
     RegisterCoreOperations();
     LoadState();
     LoadCustomProviders();
+    if (!m_options.exePath.empty()) {
+        std::error_code tec;
+        m_startedExeTime = std::filesystem::last_write_time(m_options.exePath, tec);
+    }
     if (!m_activeChatId.empty() && std::filesystem::is_regular_file(m_options.workspace / "chats" / (m_activeChatId + ".json"))) {
         std::ifstream in(m_options.workspace / "chats" / (m_activeChatId + ".json"));
         if (in) {
@@ -442,7 +446,44 @@ void App::ConnectActiveProvider() {
     }
 }
 
+void App::CheckForBuildUpdate() {
+    if (m_updateAvailable || m_options.exePath.empty()) return;
+    const auto now = std::chrono::steady_clock::now();
+    if (now - m_lastUpdateCheck < std::chrono::seconds(5)) return;
+    m_lastUpdateCheck = now;
+
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(m_options.exePath, ec)) return;
+    const auto currentTime = std::filesystem::last_write_time(m_options.exePath, ec);
+    if (!ec && currentTime > m_startedExeTime) {
+        m_updateAvailable = true;
+        m_messages.push_back({"system", "A new build is ready. Click 'Restart to update' in the top bar to apply it without losing state."});
+        m_scrollToBottom = true;
+    }
+}
+
+void App::TriggerRestartToUpdate() {
+    SaveActiveChat();
+    SaveState();
+    const std::filesystem::path updater = m_options.appDir / "aui-update";
+#if !defined(_WIN32)
+    if (std::filesystem::is_regular_file(updater)) {
+        const pid_t pid = fork();
+        if (pid == 0) {
+            setsid();
+            const std::string pidStr = std::to_string(getppid());
+            const std::string exeStr = m_options.exePath.string();
+            const std::string wsStr = m_options.workspace.string();
+            execl(updater.c_str(), updater.c_str(), pidStr.c_str(), exeStr.c_str(), exeStr.c_str(), wsStr.c_str(), nullptr);
+            _exit(127);
+        }
+    }
+#endif
+    m_restartRequested = true;
+}
+
 void App::Tick() {
+    CheckForBuildUpdate();
     m_channel.Poll([this](const std::string& method, const Json& params) {
         return m_registry.Call(*this, method, params);
     });
@@ -1118,6 +1159,14 @@ void App::DrawDockspace(const char*) {
                 ImGui::TextDisabled("Not connected");
             }
             ImGui::EndMenu();
+        }
+        if (m_updateAvailable) {
+            ImGui::Separator();
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(m_theme.accent[0], m_theme.accent[1], m_theme.accent[2], 0.90f));
+            if (ImGui::SmallButton("Restart to update")) {
+                TriggerRestartToUpdate();
+            }
+            ImGui::PopStyleColor();
         }
         if (m_options.safeMode) {
             ImGui::Separator();
