@@ -1,6 +1,19 @@
-# A-UI
+<p align="center">
+  <img src="assets/icon.png" alt="A-UI" width="96" />
+</p>
 
-Native, GPU-rendered, malleable AI agent workbench built from scratch in **C++23 + Zig + Dear ImGui (docking) + SDL3**, targeting **Linux, Windows, and macOS**.
+<h1 align="center">A-UI</h1>
+
+<p align="center">
+  Native, GPU-rendered, malleable AI agent workbench built from scratch in <strong>C++23 + Zig + Dear ImGui (docking) + SDL3</strong>, targeting <strong>Linux, Windows, and macOS</strong>.
+</p>
+
+<p align="center">
+  <a href="https://github.com/KlebersonCollab/a-ui/releases"><img src="https://img.shields.io/github/v/release/KlebersonCollab/a-ui?style=flat-square&color=3b82f6" alt="Release" /></a>
+  <a href="https://github.com/KlebersonCollab/a-ui/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/KlebersonCollab/a-ui/ci.yml?branch=master&style=flat-square&label=CI" alt="CI" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-green?style=flat-square" alt="Apache-2.0 License" /></a>
+  <img src="https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20macOS-informational?style=flat-square" alt="Platforms" />
+</p>
 
 ## Features
 - **100% GPU-rendered** (`SDL3 + OpenGL 3`, zero Electron, zero WebView)

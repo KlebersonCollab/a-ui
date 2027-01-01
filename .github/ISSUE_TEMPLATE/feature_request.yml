@@ -1,0 +1,16 @@
+name: Feature Request
+description: Suggest a new UI/2D/3D widget, MCP operation, or workflow improvement
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Feature summary
+      description: What problem does this solve or what capability would you like to add?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed API / behavior
+      description: Optional example of how it could look in Python mods, MCP, or UI.

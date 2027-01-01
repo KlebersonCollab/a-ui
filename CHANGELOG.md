@@ -2,6 +2,27 @@
 
 All notable changes to A-UI are documented here.
 
+## [v0.1.9] - 2027-01-01
+- test: add comprehensive Python SDK (99.46% line coverage), MCP/HTTP bridge, CLI & updater integration tests, and C++ unit tests (`zig build test`) (918e7c2)
+- fix(main): flush stdout on headless startup message so piped callers receive it immediately (918e7c2)
+
+## [v0.1.8] - 2027-01-01
+- fix(paths): resolve `lucide.ttf` beside executable via `SDL_GetBasePath()` and guard `marketplace/registry.json` check with `std::error_code` (438baf0)
+
+## [v0.1.7] - 2027-01-01
+- fix(layout): save and load ImGui `layout.ini` from the active workspace instead of hardcoded `workspace/layout.ini` (847cec6)
+
+## [v0.1.6] - 2027-01-01
+- feat(ui,2d,3d): add full UI widget suite (layout, popups/modals, advanced inputs, drag & drop, font sizing, style vars), 2D primitives + pan/zoom `ui.canvas`, and OpenGL 3 FBO + 24-bit Z-buffer 3D viewport with GLSL directional shading (ab87b44)
+- fix: persist global config (`config.json`), fix updater restart (`getpid()` before `fork()`, absolute workspace), and add global services + on-demand rescanning (8124dc5)
+
+## [v0.1.5] - 2027-01-01
+- fix(mods): resolve real executable path via OS API (`/proc/self/exe`, `_NSGetExecutablePath`, `GetModuleFileNameW`) and fall back to global mods in `ReloadMod` (74ed564)
+
+## [v0.1.4] - 2027-01-01
+- fix(mods): deduplicate local vs global mods by name to stop reload spam loop (b8916f2)
+- feat(git): add `git.repos` and `git.push_all` operations (35 total) (bd841c8)
+
 ## [v0.1.3] - 2027-01-01
 - fix(ci): link macOS Metal/QuartzCore/UTType frameworks and use SDL3.dll on Windows (7d4badb)
 
