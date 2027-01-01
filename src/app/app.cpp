@@ -1475,6 +1475,35 @@ void App::DrawMarketplacePanel() {
         return false;
     };
 
+    auto installBundle = [&](const Json& item) {
+        const std::string id = item.value("id", "");
+        const std::string url = item.value("url", "");
+        const std::string scope = m_marketScope == 1 ? "global" : "local";
+        m_registry.Call(*this, "mod.install", {{"name", id}, {"url", url}, {"scope", scope}});
+        if (item.contains("services") && item["services"].is_array()) {
+            const std::filesystem::path svcDir = m_options.workspace / "services";
+            std::error_code sec;
+            std::filesystem::create_directories(svcDir, sec);
+            for (const Json& svc : item["services"]) {
+                const std::string sname = svc.value("name", "");
+                const std::string surl = svc.value("url", "");
+                const std::string scriptName = svc.value("scriptName", sname + ".py");
+                if (sname.empty() || surl.empty()) continue;
+                const std::filesystem::path dest = svcDir / scriptName;
+                const std::string dl = "python3 -c \"import urllib.request; urllib.request.urlretrieve(" + Json(surl).dump() + ", " + Json(dest.string()).dump() + ")\" 2>&1";
+                if (std::system(dl.c_str()) != 0) continue;
+                Json createParams = {
+                    {"name", sname},
+                    {"command", svc.value("command", "python3")},
+                    {"args", svc.contains("args") && svc["args"].is_array() ? svc["args"] : Json::array({dest.string()})},
+                    {"intervalSeconds", svc.value("intervalSeconds", 60.0)},
+                    {"autoStart", svc.value("autoStart", true)},
+                };
+                m_registry.Call(*this, "service.create", createParams);
+            }
+        }
+    };
+
     ImGui::BeginChild("MarketplaceList", ImVec2(0.0f, -110.0f), true);
     if (m_marketItems.empty()) {
         ImGui::TextDisabled("No catalog items loaded yet. Click Refresh or install by URL below.");
@@ -1498,7 +1527,7 @@ void App::DrawMarketplacePanel() {
         if (isInstalled(id)) {
             if (ImGui::SmallButton("Update")) {
                 try {
-                    m_registry.Call(*this, "mod.install", {{"name", id}, {"url", url}, {"scope", m_marketScope == 1 ? "global" : "local"}});
+                    installBundle(item);
                 } catch (const std::exception& e) {
                     m_messages.push_back({"error", e.what()});
                 }
@@ -1507,11 +1536,17 @@ void App::DrawMarketplacePanel() {
             if (ImGui::SmallButton("Uninstall")) {
                 std::string err;
                 m_mods.RemoveMod(id, err);
+                if (item.contains("services") && item["services"].is_array()) {
+                    for (const Json& svc : item["services"]) {
+                        std::string serr;
+                        m_services.RemoveService(svc.value("name", ""), serr);
+                    }
+                }
             }
         } else {
             if (ImGui::SmallButton("Install")) {
                 try {
-                    m_registry.Call(*this, "mod.install", {{"name", id}, {"url", url}, {"scope", m_marketScope == 1 ? "global" : "local"}});
+                    installBundle(item);
                 } catch (const std::exception& e) {
                     m_messages.push_back({"error", e.what()});
                 }
