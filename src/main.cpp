@@ -8,14 +8,52 @@
 #include <iostream>
 #include <string>
 #include <thread>
+#include <vector>
+#if defined(_WIN32)
+#include <windows.h>
+#elif defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
 
 namespace {
+
+std::filesystem::path ResolveExePath(const char* argv0) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+#if defined(_WIN32)
+    std::vector<wchar_t> buf(MAX_PATH);
+    while (true) {
+        const DWORD len = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+        if (len == 0) break;
+        if (len < buf.size() - 1) {
+            return fs::weakly_canonical(fs::path(std::wstring(buf.data(), len)), ec);
+        }
+        buf.resize(buf.size() * 2);
+    }
+#elif defined(__APPLE__)
+    uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    if (size > 0) {
+        std::string buf(size, '\0');
+        if (_NSGetExecutablePath(buf.data(), &size) == 0) {
+            return fs::weakly_canonical(fs::path(buf.c_str()), ec);
+        }
+    }
+#else
+    const fs::path selfExe = fs::read_symlink("/proc/self/exe", ec);
+    if (!ec && !selfExe.empty()) {
+        return fs::weakly_canonical(selfExe, ec);
+    }
+    ec.clear();
+#endif
+    return fs::weakly_canonical(fs::path(argv0), ec);
+}
 
 int RegisterCli(const char* argv0) {
     namespace fs = std::filesystem;
     std::error_code ec;
-    const fs::path exePath = fs::weakly_canonical(fs::path(argv0), ec);
-    if (ec || exePath.empty()) {
+    const fs::path exePath = ResolveExePath(argv0);
+    if (exePath.empty()) {
         std::cerr << "Could not resolve executable path.\n";
         return 1;
     }
@@ -104,9 +142,8 @@ int main(int argc, char** argv) {
         }
     }
 
-    std::error_code ec;
-    const std::filesystem::path exePath = std::filesystem::weakly_canonical(std::filesystem::path(argv[0]), ec);
-    if (!ec && !exePath.empty()) {
+    const std::filesystem::path exePath = ResolveExePath(argv[0]);
+    if (!exePath.empty()) {
         options.exePath = exePath;
         options.appDir = exePath.parent_path();
     }

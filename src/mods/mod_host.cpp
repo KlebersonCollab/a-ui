@@ -1312,8 +1312,13 @@ bool ModHost::ReloadMod(const std::string& name, std::string& error) {
         error = m_loadError.empty() ? "Python runtime not initialized" : m_loadError;
         return false;
     }
-    const std::filesystem::path path = m_modsDir / (name + ".py");
-    if (!std::filesystem::is_regular_file(path)) {
+    std::filesystem::path path = m_modsDir / (name + ".py");
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec) && !m_globalModsDir.empty()) {
+        const std::filesystem::path globalPath = m_globalModsDir / (name + ".py");
+        if (std::filesystem::is_regular_file(globalPath, ec)) path = globalPath;
+    }
+    if (!std::filesystem::is_regular_file(path, ec)) {
         error = "Mod file not found: " + path.string();
         return false;
     }
