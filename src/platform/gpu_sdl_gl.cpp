@@ -106,7 +106,8 @@ public:
         ImGuiIO& io = ImGui::GetIO();
         io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
         io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
-        io.IniFilename = "workspace/layout.ini";
+        m_iniPath = config.iniPath.empty() ? "workspace/layout.ini" : config.iniPath;
+        io.IniFilename = m_iniPath.c_str();
 
         ImGuiStyle& style = ImGui::GetStyle();
         style.ScaleAllSizes(m_scale);
@@ -171,6 +172,7 @@ public:
 private:
     SDL_Window* m_window = nullptr;
     SDL_GLContext m_glContext = nullptr;
+    std::string m_iniPath;
     float m_scale = 1.0f;
     bool m_open = false;
 };

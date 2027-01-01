@@ -167,7 +167,8 @@ int main(int argc, char** argv) {
 
     aui::GpuWindow* window = aui::CreateGpuWindow();
     std::string error;
-    if (!window->Open({"A-UI", 1280, 780}, error)) {
+    const std::string iniPath = (options.workspace / "layout.ini").string();
+    if (!window->Open({"A-UI", 1280, 780, iniPath}, error)) {
         std::cerr << error << "\n";
         return 1;
     }
