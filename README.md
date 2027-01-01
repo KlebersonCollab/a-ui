@@ -18,7 +18,7 @@
 ## Features
 - **100% GPU-rendered** (`SDL3 + OpenGL 3`, zero Electron, zero WebView)
 - **Agnostic Agent Hub** (`AcpLink` for Antigravity, Kimi, OpenCode, Gemini + `HttpLink` for 9Router/Ollama/OpenRouter + custom `workspace/providers.json`)
-- **Auto-injected MCP Server (`python/aui_mcp.py`)** exposing **35 operations**
+- **Auto-injected MCP Server (`python/aui_mcp.py`)** exposing **42 operations**
 - **Embedded Python 3.14 Mods** (`PyInitConfig`, bundled `python/runtime/` fallback, watchdog, atomic hot reload, **global + local mods**)
 - **Complete UI, 2D & 3D Python SDK (`aui.ui`):**
   - **UI:** inputs (`hint`, multiline, int, float, slider, drag, color picker, radio, combo), tables, plots, tabs, `code_view`, `diff_view`, `code_editor`, `group`, `columns`, `collapsing_header`, `tree_node`, `disabled`, `popup`, `context_menu`, `modal`, `menu_item`, `drag_drop_source`/`target`, `invisible_button`, mouse/key state, `push_style_var`, `push_font(kind, size)`, `push_id`
@@ -38,7 +38,7 @@ zig build
 ./zig-out/bin/aui --register
 aui                    # opens current workspace (or `aui /path/to/project`)
 aui --headless         # background host mode (no GPU window)
-aui --operations       # lists all 35 exposed MCP operations as JSON
+aui --operations       # lists all 42 exposed MCP operations as JSON
 aui --safe             # safe kernel mode (no mods/services/agent)
 ```
 

@@ -2,6 +2,10 @@
 
 All notable changes to A-UI are documented here.
 
+## [v0.1.11] - 2027-01-01
+- feat(ui-automation): add `ui.inspect` live widget rect inspector and visible agent input automation (`ui.move`, `ui.click`, `ui.drag`, `ui.scroll`, `ui.type`, `ui.key`) with animated cursor & click ripple (42 total MCP operations)
+- perf(chat): cache `ListChats` for 2s to eliminate per-frame JSON disk reads
+
 ## [v0.1.10] - 2027-01-01
 - fix(updater): check GitHub latest release via redirect URL instead of rate-limited `api.github.com` endpoint (avoids HTTP 403)
 
