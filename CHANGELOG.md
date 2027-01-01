@@ -2,6 +2,11 @@
 
 All notable changes to A-UI are documented here.
 
+## [v0.2.0] - 2027-01-01
+- feat(mcp): adopt Programmatic Tool Calling (PTC) as default `AUI_MCP_MODE=compact`, reducing upfront MCP tools from 43 to 3 (`aui_search`, `aui_exec`, `aui_call`); keep `AUI_MCP_MODE=full` for compatibility
+- feat(ui-automation): add `ui.click_label` one-turn clicking, `ui.inspect` support for core panels (`Chat`, `Mods`), and named/colored multi-agent cursors (43 total MCP operations)
+- docs: document default PTC workflow in `AGENTS.md`, `python/aui_mcp.py`, and `src/agent/acp_link.cpp`
+
 ## [v0.1.11] - 2027-01-01
 - feat(ui-automation): add `ui.inspect` live widget rect inspector and visible agent input automation (`ui.move`, `ui.click`, `ui.drag`, `ui.scroll`, `ui.type`, `ui.key`) with animated cursor & click ripple (42 total MCP operations)
 - perf(chat): cache `ListChats` for 2s to eliminate per-frame JSON disk reads
