@@ -2,6 +2,9 @@
 
 All notable changes to A-UI are documented here.
 
+## [v0.2.1] - 2027-01-01
+- fix(release): build GitHub Release binaries with `-Dcpu=baseline` to prevent `SIGILL` (illegal instruction) crashes on CPUs older/different from the Actions runner
+
 ## [v0.2.0] - 2027-01-01
 - feat(mcp): adopt Programmatic Tool Calling (PTC) as default `AUI_MCP_MODE=compact`, reducing upfront MCP tools from 43 to 3 (`aui_search`, `aui_exec`, `aui_call`); keep `AUI_MCP_MODE=full` for compatibility
 - feat(ui-automation): add `ui.click_label` one-turn clicking, `ui.inspect` support for core panels (`Chat`, `Mods`), and named/colored multi-agent cursors (43 total MCP operations)
