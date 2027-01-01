@@ -141,4 +141,71 @@ pub fn build(b: *std.Build) void {
     const run = b.addRunArtifact(exe);
     run.step.dependOn(b.getInstallStep());
     b.step("run", "Build and run A-UI").dependOn(&run.step);
+
+    // Unit test runner (`zig build test`).
+    const test_mod = b.createModule(.{
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .link_libcpp = true,
+    });
+    test_mod.addIncludePath(b.path("src"));
+    test_mod.addSystemIncludePath(b.path("thirdparty/imgui"));
+    test_mod.addSystemIncludePath(b.path("thirdparty/imgui/backends"));
+    test_mod.addSystemIncludePath(b.path("thirdparty/nlohmann"));
+    test_mod.addSystemIncludePath(b.path("thirdparty/stb"));
+    test_mod.addSystemIncludePath(b.path("thirdparty/sdl3-install/include"));
+    test_mod.addCSourceFiles(.{
+        .root = b.path("thirdparty/imgui"),
+        .files = &.{
+            "imgui.cpp",
+            "imgui_draw.cpp",
+            "imgui_tables.cpp",
+            "imgui_widgets.cpp",
+            "misc/cpp/imgui_stdlib.cpp",
+            "backends/imgui_impl_sdl3.cpp",
+            "backends/imgui_impl_opengl3.cpp",
+        },
+        .flags = &imgui_flags,
+    });
+    test_mod.addCSourceFiles(.{
+        .root = b.path("src"),
+        .files = &.{
+            "platform/gpu_sdl_gl.cpp",
+            "platform/process.cpp",
+            "remote/registry.cpp",
+            "remote/channel.cpp",
+            "mods/mod_host.cpp",
+            "services/supervisor.cpp",
+            "ui/theme.cpp",
+            "ui/viewport3d.cpp",
+            "ui/code_view.cpp",
+        },
+        .flags = &cpp_flags,
+    });
+    test_mod.addCSourceFiles(.{
+        .root = b.path("tests"),
+        .files = &.{"cpp_tests.cpp"},
+        .flags = &cpp_flags,
+    });
+    test_mod.addLibraryPath(b.path("thirdparty/sdl3-install/lib"));
+    test_mod.linkSystemLibrary("SDL3", .{});
+    switch (os) {
+        .linux => {
+            for ([_][]const u8{ "GL", "dl", "pthread", "m" }) |lib| test_mod.linkSystemLibrary(lib, .{});
+        },
+        .windows => {
+            for ([_][]const u8{ "opengl32", "gdi32", "user32", "shell32", "ole32", "oleaut32", "imm32", "winmm", "setupapi", "version", "advapi32" }) |lib| test_mod.linkSystemLibrary(lib, .{});
+        },
+        .macos => {
+            for ([_][]const u8{ "OpenGL", "Cocoa", "IOKit", "CoreVideo", "CoreFoundation", "Carbon", "Metal", "QuartzCore", "UniformTypeIdentifiers" }) |fw| test_mod.linkFramework(fw, .{});
+        },
+        else => {},
+    }
+    const test_exe = b.addExecutable(.{
+        .name = "aui-tests",
+        .root_module = test_mod,
+    });
+    const run_tests = b.addRunArtifact(test_exe);
+    b.step("test", "Build and run C++ unit tests").dependOn(&run_tests.step);
 }

@@ -158,7 +158,7 @@ int main(int argc, char** argv) {
     app.StartRuntimeServices();
 
     if (headless) {
-        std::cout << "A-UI headless host running (IPC: " << app.SocketPath() << "). Press Ctrl+C to stop.\n";
+        std::cout << "A-UI headless host running (IPC: " << app.SocketPath() << "). Press Ctrl+C to stop." << std::endl;
         for (;;) {
             app.Tick();
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
