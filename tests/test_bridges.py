@@ -179,7 +179,7 @@ class TestAuiMcp(unittest.TestCase):
                 lines = [
                     json.dumps({"id": 1, "method": "tools/list"}) + "\n",
                     json.dumps({"id": 2, "method": "tools/call", "params": {"name": "aui_search", "arguments": {"query": "click"}}}) + "\n",
-                    json.dumps({"id": 3, "method": "tools/call", "params": {"name": "aui_exec", "arguments": {"code": "mods = aui('mod.list')['mods']\nclk = aui('ui.click_label', label='Save')\nresult = {'count': len(mods), 'clicked': clk['clicked']}"}}}) + "\n",
+                    json.dumps({"id": 3, "method": "tools/call", "params": {"name": "aui_exec", "arguments": {"code": "mods = aui('mod_list')['mods']\nclk = aui('ui.click_label', label='Save')\nresult = {'count': len(mods), 'clicked': clk['clicked']}"}}}) + "\n",
                     json.dumps({"id": 4, "method": "tools/call", "params": {"name": "aui_call", "arguments": {"method": "mod.list", "params": {}}}}) + "\n",
                 ]
                 out_buf = io.StringIO()

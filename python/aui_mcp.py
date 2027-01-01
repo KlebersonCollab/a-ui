@@ -21,6 +21,14 @@ By default A-UI exposes 3 meta-tools to avoid context bloat and multi-turn ping-
   - `aui_search(query?)`: discover any of the 43+ operations & JSON schemas on demand.
   - `aui_exec(code)`: run a Python snippet with `aui(op_name, **params)`, `aui_call(op_name, params)`, `json`, `time`, and `re` pre-bound. Chain loops/filters/UI tests in ONE turn and set `result = ...` (or `print(...)`) to return only distilled output.
   - `aui_call(method, params?)`: single direct operation call (e.g. method='ui.click_label').
+FAST UI TESTING RULE:
+  - NEVER ping-pong `aui_call` + `ui_screenshot` between every click (each screenshot + round-trip is slow!).
+  - Batch the entire UI test flow inside ONE `aui_exec(code)` call with `time.sleep(0.35)` between clicks, verify state via `aui('ui.inspect')`, and take at most 1 `ui.screenshot` at the end if visual confirmation is needed.
+  Example:
+    for lbl in ["Buscar", "+ Manual", "Stats", "Minha Lista"]:
+        aui("ui.click_label", label=lbl, agent="tester")
+        time.sleep(0.35)
+    result = [w["label"] for w in aui("ui.inspect")["widgets"] if w["kind"] == "button"]
 (Set env `AUI_MCP_MODE=full` to list all 43 tools individually.)
 
 HOW TO MUTATE THE UI (Live Python Mods):
@@ -110,7 +118,26 @@ RULES:
 - Note: use exact MCP tool names with underscores (e.g. `mod_write`, `service_create`, `ui_theme_set_accent`)."""
 
 
-def aui_call(method, params=None):
+_OP_ALIASES = {}
+
+
+def _resolve_method(method):
+    if "." in method or not method:
+        return method
+    if not _OP_ALIASES:
+        try:
+            res = _raw_aui_call("registry.list")
+            ops = res.get("operations", []) if isinstance(res, dict) else []
+            for op in ops:
+                name = op.get("name", "")
+                if name:
+                    _OP_ALIASES[name.replace(".", "_")] = name
+        except Exception:
+            pass
+    return _OP_ALIASES.get(method, method)
+
+
+def _raw_aui_call(method, params=None):
     if not SOCKET_PATH:
         raise RuntimeError("AUI_SOCKET is not set")
     payload = json.dumps({"method": method, "params": params or {}}) + "\n"
@@ -133,6 +160,10 @@ def aui_call(method, params=None):
     if not reply.get("ok"):
         raise RuntimeError(reply.get("error", "Unknown A-UI error"))
     return reply.get("result")
+
+
+def aui_call(method, params=None):
+    return _raw_aui_call(_resolve_method(method), params)
 
 
 def search_ops(query=""):
