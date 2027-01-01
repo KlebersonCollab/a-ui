@@ -1902,16 +1902,33 @@ void App::DrawDockspace(const char*) {
                 if (repo.empty()) {
                     m_messages.push_back({"system", "Set `\"githubRepo\": \"owner/repo\"` in workspace/state.json to enable GitHub release checks (current: v0.1.0)."});
                 } else {
-                    const std::string cmd = "python3 -c \"import urllib.request,json; d=json.loads(urllib.request.urlopen('https://api.github.com/repos/" + repo + "/releases/latest',timeout=6).read()); print(d.get('tag_name',''))\" 2>&1";
+                    const std::string cmd =
+                        "python3 -c \""
+                        "import urllib.request, urllib.error, json; "
+                        "hdr={'User-Agent':'a-ui'}; "
+                        "repo='" + repo + "'; "
+                        "def fetch(u): return json.loads(urllib.request.urlopen(urllib.request.Request(u,headers=hdr),timeout=6).read()); "
+                        "try:\n"
+                        " d=fetch('https://api.github.com/repos/'+repo+'/releases/latest'); "
+                        " print('Latest release: '+d.get('tag_name','unknown'))\n"
+                        "except urllib.error.HTTPError as e:\n"
+                        " if e.code==404:\n"
+                        "  t=fetch('https://api.github.com/repos/'+repo+'/tags'); "
+                        "  print('No published release yet (latest tag: '+(t[0]['name'] if t else 'none')+')')\n"
+                        " else:\n"
+                        "  print('GitHub HTTP '+str(e.code))\n"
+                        "except Exception as ex:\n"
+                        " print('Error: '+str(ex))"
+                        "\"";
                     FILE* pipe = popen(cmd.c_str(), "r");
-                    std::string tag;
+                    std::string out;
                     if (pipe) {
-                        char buf[256];
-                        if (fgets(buf, sizeof(buf), pipe)) tag = buf;
+                        char buf[512];
+                        while (fgets(buf, sizeof(buf), pipe)) out += buf;
                         pclose(pipe);
                     }
-                    while (!tag.empty() && (tag.back() == '\n' || tag.back() == '\r')) tag.pop_back();
-                    m_messages.push_back({"system", tag.empty() ? "Could not reach GitHub Releases." : ("Current: v0.1.0 | Latest on GitHub: " + tag)});
+                    while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) out.pop_back();
+                    m_messages.push_back({"system", out.empty() ? "Could not reach GitHub." : ("Current: v0.1.0 | " + out)});
                 }
                 m_scrollToBottom = true;
             }
