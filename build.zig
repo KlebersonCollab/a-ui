@@ -1,0 +1,119 @@
+const std = @import("std");
+
+/// Cross-platform build for A-UI (Linux, Windows, macOS).
+///
+///   zig build                 build into zig-out/bin/aui
+///   zig build run -- [path]   build and open the GPU window
+pub fn build(b: *std.Build) void {
+    const target = b.standardTargetOptions(.{});
+    const optimize = b.standardOptimizeOption(.{});
+    const os = target.result.os.tag;
+
+    const module = b.createModule(.{
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .link_libcpp = true,
+    });
+
+    const cpp_flags = [_][]const u8{
+        "-std=c++23",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-DIMGUI_USE_WCHAR32",
+    };
+    const imgui_flags = [_][]const u8{
+        "-std=c++23",
+        "-DIMGUI_USE_WCHAR32",
+    };
+
+    module.addIncludePath(b.path("src"));
+    module.addSystemIncludePath(b.path("thirdparty/imgui"));
+    module.addSystemIncludePath(b.path("thirdparty/imgui/backends"));
+    module.addSystemIncludePath(b.path("thirdparty/nlohmann"));
+    module.addSystemIncludePath(b.path("thirdparty/stb"));
+    module.addSystemIncludePath(b.path("thirdparty/sdl3-install/include"));
+
+    // Dear ImGui (docking branch) with SDL3 + OpenGL3 GPU backends.
+    module.addCSourceFiles(.{
+        .root = b.path("thirdparty/imgui"),
+        .files = &.{
+            "imgui.cpp",
+            "imgui_draw.cpp",
+            "imgui_tables.cpp",
+            "imgui_widgets.cpp",
+            "misc/cpp/imgui_stdlib.cpp",
+            "backends/imgui_impl_sdl3.cpp",
+            "backends/imgui_impl_opengl3.cpp",
+        },
+        .flags = &imgui_flags,
+    });
+
+    // Core A-UI C++23 sources.
+    module.addCSourceFiles(.{
+        .root = b.path("src"),
+        .files = &.{
+            "main.cpp",
+            "platform/gpu_sdl_gl.cpp",
+            "platform/process.cpp",
+            "agent/acp_link.cpp",
+            "agent/http_link.cpp",
+            "remote/registry.cpp",
+            "remote/channel.cpp",
+            "mods/mod_host.cpp",
+            "services/supervisor.cpp",
+            "ui/theme.cpp",
+            "ui/markdown.cpp",
+            "app/app.cpp",
+        },
+        .flags = &cpp_flags,
+    });
+
+    // Static SDL3 built via CMake into thirdparty/sdl3-install.
+    module.addLibraryPath(b.path("thirdparty/sdl3-install/lib"));
+    module.linkSystemLibrary("SDL3", .{});
+
+    switch (os) {
+        .linux => {
+            for ([_][]const u8{ "GL", "dl", "pthread", "m" }) |lib| {
+                module.linkSystemLibrary(lib, .{});
+            }
+        },
+        .windows => {
+            for ([_][]const u8{ "opengl32", "gdi32", "user32", "shell32", "ole32", "oleaut32", "imm32", "winmm", "setupapi", "version", "advapi32" }) |lib| {
+                module.linkSystemLibrary(lib, .{});
+            }
+        },
+        .macos => {
+            module.linkFramework("OpenGL", .{});
+            module.linkFramework("Cocoa", .{});
+            module.linkFramework("IOKit", .{});
+            module.linkFramework("CoreVideo", .{});
+            module.linkFramework("CoreFoundation", .{});
+            module.linkFramework("Carbon", .{});
+        },
+        else => @panic("A-UI targets Linux, Windows, and macOS"),
+    }
+
+    const exe = b.addExecutable(.{
+        .name = "aui",
+        .root_module = module,
+    });
+    b.installArtifact(exe);
+    b.installDirectory(.{
+        .source_dir = b.path("python"),
+        .install_dir = .bin,
+        .install_subdir = "python",
+        .exclude_extensions = &.{".pyc"},
+    });
+    b.installDirectory(.{
+        .source_dir = b.path("assets"),
+        .install_dir = .bin,
+        .install_subdir = "assets",
+    });
+
+    const run = b.addRunArtifact(exe);
+    run.step.dependOn(b.getInstallStep());
+    b.step("run", "Build and run A-UI").dependOn(&run.step);
+}

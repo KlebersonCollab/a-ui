@@ -1,0 +1,1507 @@
+#include "app/app.h"
+#include "platform/gpu.h"
+#include "ui/markdown.h"
+#include "imgui.h"
+#include "imgui_internal.h"
+#include "misc/cpp/imgui_stdlib.h"
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <ctime>
+#include <filesystem>
+#include <fstream>
+#include <stdexcept>
+
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
+
+namespace aui {
+namespace {
+
+std::string Base64Encode(const std::vector<uint8_t>& data) {
+    static constexpr char kTable[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve(((data.size() + 2) / 3) * 4);
+    for (size_t i = 0; i < data.size(); i += 3) {
+        const uint32_t b0 = data[i];
+        const uint32_t b1 = (i + 1 < data.size()) ? data[i + 1] : 0;
+        const uint32_t b2 = (i + 2 < data.size()) ? data[i + 2] : 0;
+        const uint32_t triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push_back(kTable[(triple >> 18) & 0x3F]);
+        out.push_back(kTable[(triple >> 12) & 0x3F]);
+        out.push_back((i + 1 < data.size()) ? kTable[(triple >> 6) & 0x3F] : '=');
+        out.push_back((i + 2 < data.size()) ? kTable[triple & 0x3F] : '=');
+    }
+    return out;
+}
+
+} // namespace
+
+App::App(RuntimeOptions options) : m_options(std::move(options)) {
+    std::error_code ec;
+    std::filesystem::create_directories(m_options.workspace / "mods", ec);
+    std::filesystem::create_directories(m_options.workspace / "services", ec);
+
+    m_messages.push_back({
+        "system",
+        m_options.safeMode
+            ? "A-UI started in safe mode (agent, MCP, mods, and services paused). Core kernel intact."
+            : "A-UI ready (GPU-rendered + MCP + Python 3.14 mods + Services). Commands: /ops, /theme #RRGGBB, /reconnect, /reload",
+    });
+
+    RegisterCoreOperations();
+    LoadState();
+    LoadCustomProviders();
+    if (!m_activeChatId.empty() && std::filesystem::is_regular_file(m_options.workspace / "chats" / (m_activeChatId + ".json"))) {
+        std::ifstream in(m_options.workspace / "chats" / (m_activeChatId + ".json"));
+        if (in) {
+            try {
+                const Json j = Json::parse(in);
+                m_messages.clear();
+                if (j.contains("messages") && j["messages"].is_array()) {
+                    for (const Json& m : j["messages"]) {
+                        std::vector<std::string> imgKeys;
+                        if (m.contains("imagePaths") && m["imagePaths"].is_array()) {
+                            for (const Json& kp : m["imagePaths"]) {
+                                if (kp.is_string()) imgKeys.push_back(kp.get<std::string>());
+                            }
+                        }
+                        m_messages.push_back({m.value("role", "system"), m.value("text", ""), std::move(imgKeys)});
+                    }
+                }
+                m_activeChatTitle = j.value("title", "");
+                m_activeProvider = j.value("provider", m_activeProvider);
+                m_scrollToBottom = true;
+            } catch (...) {
+                // Keep default welcome message on parse error.
+            }
+        }
+    } else {
+        m_activeChatId = "chat-" + std::to_string(std::time(nullptr));
+    }
+}
+
+App::~App() {
+    SaveActiveChat();
+    SaveState();
+    if (m_agent) m_agent->Stop();
+    m_services.StopAll();
+    m_mods.Stop();
+    m_channel.Stop();
+}
+
+void App::LoadCustomProviders() {
+    m_customProviders.clear();
+    const std::filesystem::path cfgPath = m_options.workspace / "providers.json";
+    std::ifstream in(cfgPath);
+    if (!in) return;
+    try {
+        const Json list = Json::parse(in);
+        if (!list.is_array()) return;
+        for (const Json& p : list) {
+            ProviderConfig cfg;
+            cfg.id = p.value("id", "");
+            cfg.name = p.value("name", cfg.id);
+            cfg.command = p.value("command", "");
+            cfg.endpoint = p.value("endpoint", "");
+            const std::string proto = p.value("protocol", "acp");
+            cfg.protocol = (proto == "http") ? AgentProtocol::Http : AgentProtocol::Acp;
+            if (p.contains("args") && p["args"].is_array()) {
+                for (const Json& a : p["args"]) {
+                    if (a.is_string()) cfg.args.push_back(a.get<std::string>());
+                }
+            }
+            if (!cfg.id.empty() && (!cfg.command.empty() || !cfg.endpoint.empty())) {
+                m_customProviders.push_back(std::move(cfg));
+            }
+        }
+    } catch (...) {
+        // Ignore malformed providers.json
+    }
+}
+
+void App::SaveActiveChat() const {
+    if (m_activeChatId.empty() || m_messages.empty()) return;
+    std::error_code ec;
+    const std::filesystem::path dir = m_options.workspace / "chats";
+    std::filesystem::create_directories(dir, ec);
+    Json msgs = Json::array();
+    for (const ChatMessage& m : m_messages) {
+        Json jm = {{"role", m.role}, {"text", m.text}};
+        if (!m.imageKeys.empty()) jm["imagePaths"] = m.imageKeys;
+        msgs.push_back(std::move(jm));
+    }
+    const Json j = {
+        {"id", m_activeChatId},
+        {"title", m_activeChatTitle},
+        {"provider", m_activeProvider},
+        {"sessionId", m_agent ? m_agent->SessionId() : ""},
+        {"messages", std::move(msgs)},
+    };
+    std::ofstream out(dir / (m_activeChatId + ".json"), std::ios::trunc);
+    if (out) out << j.dump(2) << "\n";
+}
+
+std::string App::ChatTitleOf(const std::string& chatId) const {
+    const std::filesystem::path path = m_options.workspace / "chats" / (chatId + ".json");
+    std::ifstream in(path);
+    if (!in) return chatId;
+    try {
+        const Json j = Json::parse(in);
+        const std::string t = j.value("title", "");
+        return t.empty() ? chatId : t;
+    } catch (...) {
+        return chatId;
+    }
+}
+
+Json App::ListChats() const {
+    Json list = Json::array();
+    std::error_code ec;
+    const std::filesystem::path dir = m_options.workspace / "chats";
+    if (!std::filesystem::is_directory(dir, ec)) return list;
+    for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+        if (!entry.is_regular_file() || entry.path().extension() != ".json") continue;
+        const std::string id = entry.path().stem().string();
+        const std::filesystem::path mediaDir = dir / "media" / id;
+        const bool hasMedia = std::filesystem::is_directory(mediaDir, ec);
+        list.push_back({
+            {"id", id},
+            {"title", ChatTitleOf(id)},
+            {"active", id == m_activeChatId},
+            {"hasMedia", hasMedia},
+        });
+    }
+    return list;
+}
+
+bool App::DeleteChat(const std::string& chatId, std::string& error) {
+    if (chatId.empty() || chatId.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != std::string::npos) {
+        error = "Invalid chat id";
+        return false;
+    }
+    std::error_code ec;
+    const std::filesystem::path chatsDir = m_options.workspace / "chats";
+    const bool removedJson = std::filesystem::remove(chatsDir / (chatId + ".json"), ec);
+    std::filesystem::remove_all(chatsDir / "media" / chatId, ec);
+    if (!removedJson) {
+        error = "Chat not found: " + chatId;
+        return false;
+    }
+    if (chatId == m_activeChatId) {
+        m_activeChatId = "chat-" + std::to_string(std::time(nullptr));
+        m_activeChatTitle.clear();
+        m_messages.clear();
+        m_permissions.clear();
+        m_messages.push_back({"system", "Deleted previous chat and its media. Started a new chat."});
+        SaveState();
+        ConnectActiveProvider();
+    }
+    return true;
+}
+
+void App::LoadChat(const std::string& chatId) {
+    SaveActiveChat();
+    const std::filesystem::path path = m_options.workspace / "chats" / (chatId + ".json");
+    std::ifstream in(path);
+    if (!in) return;
+    try {
+        const Json j = Json::parse(in);
+        m_activeChatId = j.value("id", chatId);
+        m_activeChatTitle = j.value("title", "");
+        m_activeProvider = j.value("provider", m_activeProvider);
+        m_messages.clear();
+        if (j.contains("messages") && j["messages"].is_array()) {
+            for (const Json& m : j["messages"]) {
+                std::vector<std::string> imgKeys;
+                if (m.contains("imagePaths") && m["imagePaths"].is_array()) {
+                    for (const Json& kp : m["imagePaths"]) {
+                        if (kp.is_string()) imgKeys.push_back(kp.get<std::string>());
+                    }
+                }
+                m_messages.push_back({m.value("role", "system"), m.value("text", ""), std::move(imgKeys)});
+            }
+        }
+        SaveState();
+        ConnectActiveProvider();
+        m_scrollToBottom = true;
+    } catch (...) {
+        // Ignore malformed chat file
+    }
+}
+
+void App::NewChat() {
+    SaveActiveChat();
+    m_activeChatId = "chat-" + std::to_string(std::time(nullptr));
+    m_activeChatTitle.clear();
+    m_messages.clear();
+    m_permissions.clear();
+    m_messages.push_back({"system", "New chat started (" + m_activeChatId + ")."});
+    SaveState();
+    ConnectActiveProvider();
+    m_scrollToBottom = true;
+}
+
+void App::LoadState() {
+    const std::filesystem::path statePath = m_options.workspace / "state.json";
+    std::ifstream in(statePath);
+    if (!in) return;
+    try {
+        const Json s = Json::parse(in);
+        if (s.contains("panels") && s["panels"].is_object()) {
+            const Json& p = s["panels"];
+            m_showRegistry = p.value("registry", m_showRegistry);
+            m_showServices = p.value("services", m_showServices);
+            m_showMods = p.value("mods", m_showMods);
+        }
+        if (s.contains("modPanels") && s["modPanels"].is_object()) {
+            m_mods.SetPanelStates(s["modPanels"]);
+        }
+        if (s.contains("accent") && s["accent"].is_string()) {
+            ParseHexColor(s["accent"].get<std::string>(), m_theme.accent);
+        }
+        if (s.contains("provider") && s["provider"].is_string()) {
+            m_activeProvider = s["provider"].get<std::string>();
+        }
+        if (s.contains("mode") && s["mode"].is_string()) {
+            m_savedMode = s["mode"].get<std::string>();
+        }
+        if (s.contains("model") && s["model"].is_string()) {
+            m_savedModel = s["model"].get<std::string>();
+        }
+        if (s.contains("activeChatId") && s["activeChatId"].is_string()) {
+            m_activeChatId = s["activeChatId"].get<std::string>();
+        }
+        m_savedBypass = s.value("bypassPermissions", false);
+    } catch (...) {
+        // Ignore malformed state file and fall back to defaults.
+    }
+}
+
+void App::SaveState() const {
+    std::error_code ec;
+    std::filesystem::create_directories(m_options.workspace, ec);
+    char hex[10] = {};
+    std::snprintf(hex, sizeof(hex), "#%02x%02x%02x",
+                  static_cast<int>(m_theme.accent[0] * 255.0f + 0.5f),
+                  static_cast<int>(m_theme.accent[1] * 255.0f + 0.5f),
+                  static_cast<int>(m_theme.accent[2] * 255.0f + 0.5f));
+    const std::string modeToSave = m_agent ? m_agent->CurrentMode() : m_savedMode;
+    const std::string modelToSave = m_agent ? m_agent->CurrentModel() : m_savedModel;
+    const bool bypassToSave = m_agent ? m_agent->BypassPermissions() : m_savedBypass;
+    const Json s = {
+        {"panels", {
+            {"registry", m_showRegistry},
+            {"services", m_showServices},
+            {"mods", m_showMods},
+        }},
+        {"modPanels", m_mods.GetPanelStates()},
+        {"accent", std::string(hex)},
+        {"provider", m_activeProvider},
+        {"mode", modeToSave},
+        {"model", modelToSave},
+        {"activeChatId", m_activeChatId},
+        {"bypassPermissions", bypassToSave},
+    };
+    std::ofstream out(m_options.workspace / "state.json", std::ios::trunc);
+    if (out) out << s.dump(2) << "\n";
+}
+
+std::filesystem::path App::FindPythonFile(const std::filesystem::path& rel) const {
+    const std::filesystem::path besideExe = m_options.appDir / rel;
+    if (std::filesystem::exists(besideExe)) return besideExe;
+    const std::filesystem::path inCwd = std::filesystem::current_path() / rel;
+    if (std::filesystem::exists(inCwd)) return inCwd;
+    return besideExe;
+}
+
+void App::StartRuntimeServices() {
+    if (m_runtimeStarted || m_options.safeMode) return;
+    m_runtimeStarted = true;
+
+    // 1. Local IPC channel for MCP server & scripts.
+#if !defined(_WIN32)
+    const std::string sockPath = "/tmp/aui-" + std::to_string(getpid()) + ".sock";
+    std::string ipcErr;
+    if (!m_channel.Start(sockPath, ipcErr)) {
+        m_messages.push_back({"error", "IPC channel failed: " + ipcErr});
+    }
+#endif
+
+    // 2. Embedded Python 3.14 mods host (hot reload + watchdog).
+    m_mods.Configure(
+        m_options.workspace / "mods",
+        FindPythonFile("python/mods"),
+        [this](const std::string& name, const Json& params) { return m_registry.Call(*this, name, params); },
+        [this](const std::string& level, const std::string& text) {
+            m_messages.push_back({level == "error" ? "error" : "system", "[mod] " + text});
+            m_scrollToBottom = true;
+        });
+    std::string modErr;
+    if (!m_mods.Start(modErr)) {
+        m_messages.push_back({"error", "Python mod host unavailable: " + modErr});
+    }
+
+    // 3. Isolated background services supervisor (crons / daemons).
+    m_services.Configure(m_options.workspace / "services");
+    m_services.LoadAll();
+
+    // 4. Connect default ACP agent with auto-injected A-UI MCP server.
+    ConnectActiveProvider();
+}
+
+void App::ConnectActiveProvider() {
+    m_streamingAssistant = false;
+    m_streamingThought = false;
+    m_permissions.clear();
+    m_agent = std::make_unique<AcpLink>();
+    m_agent->SetWorkingDirectory(m_options.workspace);
+    m_agent->SetMcpBridge(FindPythonFile("python/aui_mcp.py"), m_channel.SocketPath());
+    if (!m_activeChatId.empty()) {
+        std::ifstream in(m_options.workspace / "chats" / (m_activeChatId + ".json"));
+        if (in) {
+            try {
+                const Json j = Json::parse(in);
+                const std::string sid = j.value("sessionId", "");
+                if (!sid.empty()) {
+                    m_agent->SetResumeSessionId(sid);
+                    m_agent->SetSkipHistoryReplay(!m_messages.empty());
+                }
+            } catch (...) {
+            }
+        }
+    }
+    if (!m_savedModel.empty()) {
+        m_agent->SetModel(m_savedModel);
+    }
+    if (m_savedBypass) {
+        m_agent->SetBypassPermissions(true);
+    } else if (!m_savedMode.empty()) {
+        m_agent->SetMode(m_savedMode);
+    }
+
+    ProviderConfig cfg;
+    cfg.id = m_activeProvider;
+    cfg.protocol = AgentProtocol::Acp;
+    if (m_activeProvider == "antigravity") {
+        cfg.name = "Antigravity (ACP)";
+        cfg.command = "agy";
+        cfg.args = {"acp", "--stdio"};
+    } else if (m_activeProvider == "kimi") {
+        cfg.name = "Kimi (ACP)";
+        cfg.command = "kimi";
+        cfg.args = {"acp"};
+    } else if (m_activeProvider == "opencode") {
+        cfg.name = "OpenCode (ACP)";
+        cfg.command = "opencode";
+        cfg.args = {"acp"};
+    } else if (m_activeProvider == "gemini") {
+        cfg.name = "Gemini (ACP)";
+        cfg.command = "gemini";
+        cfg.args = {"--acp"};
+    } else {
+        bool found = false;
+        for (const ProviderConfig& custom : m_customProviders) {
+            if (custom.id == m_activeProvider) {
+                cfg = custom;
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            m_messages.push_back({"system", "Provider '" + m_activeProvider + "' not found. Switched to Antigravity (ACP)."});
+            m_activeProvider = "antigravity";
+            cfg.name = "Antigravity (ACP)";
+            cfg.command = "agy";
+            cfg.args = {"acp", "--stdio"};
+        }
+    }
+
+    if (cfg.protocol == AgentProtocol::Http) {
+        m_agent.reset();
+        m_httpAgent = std::make_unique<HttpLink>();
+        m_httpAgent->SetBridgeScript(FindPythonFile("python/http_agent.py"));
+        if (!m_savedModel.empty()) m_httpAgent->SetModel(m_savedModel);
+        std::string error;
+        if (!m_httpAgent->Start(cfg, error)) {
+            m_messages.push_back({"error", error});
+            m_scrollToBottom = true;
+        }
+        return;
+    }
+    if (m_httpAgent) {
+        m_httpAgent->Stop();
+        m_httpAgent.reset();
+    }
+
+    std::string error;
+    if (!m_agent->Start(cfg, error)) {
+        m_messages.push_back({"error", error});
+        m_scrollToBottom = true;
+    }
+}
+
+void App::Tick() {
+    m_channel.Poll([this](const std::string& method, const Json& params) {
+        return m_registry.Call(*this, method, params);
+    });
+    m_mods.Tick();
+    m_services.Tick();
+    if (m_agent) {
+        for (const TimelineEvent& ev : m_agent->Poll()) {
+            HandleAgentEvent(ev);
+        }
+    }
+    if (m_httpAgent) {
+        for (const TimelineEvent& ev : m_httpAgent->Poll()) {
+            HandleAgentEvent(ev);
+        }
+    }
+}
+
+void App::HandleAgentEvent(const TimelineEvent& ev) {
+    if (ev.kind == "text") {
+        m_streamingThought = false;
+        if (!m_streamingAssistant || m_messages.empty() || m_messages.back().role != "assistant") {
+            m_messages.push_back({"assistant", ev.text});
+            m_streamingAssistant = true;
+        } else {
+            m_messages.back().text += ev.text;
+        }
+        m_scrollToBottom = true;
+    } else if (ev.kind == "thought") {
+        m_streamingAssistant = false;
+        if (!m_streamingThought || m_messages.empty() || m_messages.back().role != "thought") {
+            m_messages.push_back({"thought", ev.text});
+            m_streamingThought = true;
+        } else {
+            m_messages.back().text += ev.text;
+        }
+        m_scrollToBottom = true;
+    } else if (ev.kind == "tool_call") {
+        m_streamingAssistant = false;
+        m_streamingThought = false;
+        m_messages.push_back({"tool", "Running: " + ev.text});
+        m_scrollToBottom = true;
+    } else if (ev.kind == "tool_result") {
+        m_streamingAssistant = false;
+        m_streamingThought = false;
+        if (!ev.text.empty()) {
+            const std::string preview = ev.text.size() > 360 ? ev.text.substr(0, 360) + "..." : ev.text;
+            m_messages.push_back({"tool", preview});
+            m_scrollToBottom = true;
+        }
+    } else if (ev.kind == "permission") {
+        m_streamingAssistant = false;
+        m_streamingThought = false;
+        const std::string reqId = ev.payload.value("requestId", "");
+        if (!reqId.empty()) {
+            m_permissions.push_back({reqId, ev.text, false});
+            m_scrollToBottom = true;
+        }
+    } else if (ev.kind == "status") {
+        m_messages.push_back({"system", ev.text});
+        m_scrollToBottom = true;
+    } else if (ev.kind == "error") {
+        m_streamingAssistant = false;
+        m_streamingThought = false;
+        m_messages.push_back({"error", ev.text});
+        m_scrollToBottom = true;
+    } else if (ev.kind == "done") {
+        m_streamingAssistant = false;
+        m_streamingThought = false;
+        SaveActiveChat();
+        m_scrollToBottom = true;
+    }
+}
+
+void App::RegisterCoreOperations() {
+    m_registry.Register({
+        "registry.list",
+        "List all operations exposed by A-UI with their JSON schemas.",
+        {{"type", "object"}, {"properties", Json::object()}, {"additionalProperties", false}},
+        OperationEffect::Reads,
+        [](App& app, const Json&) -> Json {
+            return {{"operations", app.Registry().DescribeAll()}};
+        },
+    });
+
+    m_registry.Register({
+        "app.status",
+        "Return current A-UI kernel status, workspace path, active provider, MCP socket, and counts.",
+        {{"type", "object"}, {"properties", Json::object()}, {"additionalProperties", false}},
+        OperationEffect::Reads,
+        [](App& app, const Json&) -> Json {
+            return {
+                {"workspace", app.Options().workspace.string()},
+                {"safeMode", app.Options().safeMode},
+                {"messageCount", app.Messages().size()},
+                {"theme", app.Theme().name},
+                {"agentStatus", app.m_agent ? app.m_agent->StatusText() : "disconnected"},
+                {"mcpSocket", app.SocketPath()},
+                {"pythonModsReady", app.Mods().IsReady()},
+                {"serviceCount", app.Services().All().size()},
+            };
+        },
+    });
+
+    m_registry.Register({
+        "ui.theme.set_accent",
+        "Update the live GPU UI accent color using a #RRGGBB hex string.",
+        {
+            {"type", "object"},
+            {"properties", {{"hex", {{"type", "string"}, {"description", "Hex color like #3b82f6"}}}}},
+            {"required", Json::array({"hex"})},
+            {"additionalProperties", false},
+        },
+        OperationEffect::Changes,
+        [](App& app, const Json& params) -> Json {
+            const std::string hex = params.value("hex", "");
+            if (!ParseHexColor(hex, app.Theme().accent)) {
+                throw std::runtime_error("Invalid hex color. Use #RRGGBB.");
+            }
+            ApplyTheme(app.Theme());
+            return {{"accent", hex}};
+        },
+    });
+
+    m_registry.Register({
+        "chat.append",
+        "Append a system or assistant message to the active chat timeline.",
+        {
+            {"type", "object"},
+            {"properties", {
+                {"role", {{"type", "string"}, {"enum", Json::array({"system", "assistant"})}}},
+                {"text", {{"type", "string"}}},
+            }},
+            {"required", Json::array({"role", "text"})},
+            {"additionalProperties", false},
+        },
+        OperationEffect::Changes,
+        [](App& app, const Json& params) -> Json {
+            app.Messages().push_back({params.value("role", "system"), params.value("text", "")});
+            return {{"ok", true}, {"messageCount", app.Messages().size()}};
+        },
+    });
+
+    // ─── Python live mod operations ──────────────────────────────────────────
+
+    m_registry.Register({
+        "mod.list",
+        "List all Python UI mods in workspace/mods with their state, panels, commands, and errors.",
+        {{"type", "object"}, {"properties", Json::object()}, {"additionalProperties", false}},
+        OperationEffect::Reads,
+        [](App& app, const Json&) -> Json {
+            return {{"mods", app.Mods().DescribeMods()}, {"ready", app.Mods().IsReady()}};
+        },
+    });
+
+    m_registry.Register({
+        "mod.write",
+        "Create or update a live Python UI mod in workspace/mods/<name>.py and hot-reload it immediately. Use `import aui` and `from aui import ui`.",
+        {
+            {"type", "object"},
+            {"properties", {
+                {"name", {{"type", "string"}, {"description", "Mod filename without .py (letters, numbers, _, -)"}}},
+                {"code", {{"type", "string"}, {"description", "Python source code using aui.panel(title, draw) and ui.* widgets"}}},
+            }},
+            {"required", Json::array({"name", "code"})},
+            {"additionalProperties", false},
+        },
+        OperationEffect::Changes,
+        [](App& app, const Json& params) -> Json {
+            std::string err;
+            if (!app.Mods().WriteMod(params.value("name", ""), params.value("code", ""), err)) {
+                throw std::runtime_error(err);
+            }
+            return {{"ok", true}, {"mods", app.Mods().DescribeMods()}};
+        },
+    });
+
+    m_registry.Register({
+        "mod.reload",
+        "Reload all mods or a specific named mod.",
+        {
+            {"type", "object"},
+            {"properties", {{"name", {{"type", "string"}}}}},
+            {"additionalProperties", false},
+        },
+        OperationEffect::Changes,
+        [](App& app, const Json& params) -> Json {
+            const std::string name = params.value("name", "");
+            if (name.empty()) {
+                app.Mods().ReloadAll();
+            } else {
+                std::string err;
+                if (!app.Mods().ReloadMod(name, err)) throw std::runtime_error(err);
+            }
+            return {{"ok", true}, {"mods", app.Mods().DescribeMods()}};
+        },
+    });
+
+    m_registry.Register({
+        "mod.remove",
+        "Delete a Python UI mod and unload its live panels.",
+        {
+            {"type", "object"},
+            {"properties", {{"name", {{"type", "string"}}}}},
+            {"required", Json::array({"name"})},
+            {"additionalProperties", false},
+        },
+        OperationEffect::Changes,
+        [](App& app, const Json& params) -> Json {
+            std::string err;
+            app.Mods().RemoveMod(params.value("name", ""), err);
+            return {{"ok", true}};
+        },
+    });
+
+    // ─── Isolated background services (crons / daemons) ──────────────────────
+
+    m_registry.Register({
+        "service.list",
+        "List all isolated background services (crons and daemons) managed by A-UI.",
+        {{"type", "object"}, {"properties", Json::object()}, {"additionalProperties", false}},
+        OperationEffect::Reads,
+        [](App& app, const Json&) -> Json {
+            return {{"services", app.Services().DescribeAll()}};
+        },
+    });
+
+    m_registry.Register({
+        "service.create",
+        "Create a background service or periodic cron job in workspace/services/. Optionally write a script file alongside its manifest.",
+        {
+            {"type", "object"},
+            {"properties", {
+                {"name", {{"type", "string"}}},
+                {"command", {{"type", "string"}, {"description", "Executable, e.g. python3"}}},
+                {"args", {{"type", "array"}, {"items", {{"type", "string"}}}}},
+                {"intervalSeconds", {{"type", "number"}, {"description", "0 for continuous daemon, >0 for cron interval"}}},
+                {"autoStart", {{"type", "boolean"}}},
+                {"scriptName", {{"type", "string"}, {"description", "Optional filename to write in workspace/services/"}}},
+                {"scriptContent", {{"type", "string"}, {"description", "Optional script contents"}}},
+            }},
+            {"required", Json::array({"name", "command"})},
+            {"additionalProperties", false},
+        },
+        OperationEffect::Changes,
+        [](App& app, const Json& params) -> Json {
+            ServiceSpec spec;
+            spec.name = params.value("name", "");
+            spec.command = params.value("command", "");
+            if (params.contains("args") && params["args"].is_array()) {
+                for (const Json& a : params["args"]) {
+                    if (a.is_string()) spec.args.push_back(a.get<std::string>());
+                }
+            }
+            spec.intervalSeconds = params.value("intervalSeconds", 0.0);
+            spec.autoStart = params.value("autoStart", true);
+            std::string err;
+            if (!app.Services().Create(spec, params.value("scriptContent", ""), params.value("scriptName", ""), err)) {
+                throw std::runtime_error(err);
+            }
+            return {{"ok", true}, {"services", app.Services().DescribeAll()}};
+        },
+    });
+
+    m_registry.Register({
+        "service.start",
+        "Start a managed background service or cron job.",
+        {
+            {"type", "object"},
+            {"properties", {{"name", {{"type", "string"}}}}},
+            {"required", Json::array({"name"})},
+            {"additionalProperties", false},
+        },
+        OperationEffect::Changes,
+        [](App& app, const Json& params) -> Json {
+            std::string err;
+            if (!app.Services().StartService(params.value("name", ""), err)) throw std::runtime_error(err);
+            return {{"ok", true}};
+        },
+    });
+
+    m_registry.Register({
+        "service.stop",
+        "Stop a managed background service or cron job.",
+        {
+            {"type", "object"},
+            {"properties", {{"name", {{"type", "string"}}}}},
+            {"required", Json::array({"name"})},
+            {"additionalProperties", false},
+        },
+        OperationEffect::Changes,
+        [](App& app, const Json& params) -> Json {
+            std::string err;
+            if (!app.Services().StopService(params.value("name", ""), err)) throw std::runtime_error(err);
+            return {{"ok", true}};
+        },
+    });
+
+    m_registry.Register({
+        "service.logs",
+        "Return recent stdout log lines from a managed background service.",
+        {
+            {"type", "object"},
+            {"properties", {{"name", {{"type", "string"}}}}},
+            {"required", Json::array({"name"})},
+            {"additionalProperties", false},
+        },
+        OperationEffect::Reads,
+        [](App& app, const Json& params) -> Json {
+            const std::string name = params.value("name", "");
+            return {{"name", name}, {"lines", app.Services().LogsOf(name)}};
+        },
+    });
+
+    m_registry.Register({
+        "service.remove",
+        "Stop and delete a managed background service.",
+        {
+            {"type", "object"},
+            {"properties", {{"name", {{"type", "string"}}}}},
+            {"required", Json::array({"name"})},
+            {"additionalProperties", false},
+        },
+        OperationEffect::Changes,
+        [](App& app, const Json& params) -> Json {
+            std::string err;
+            if (!app.Services().RemoveService(params.value("name", ""), err)) throw std::runtime_error(err);
+            return {{"ok", true}};
+        },
+    });
+    // ─── Workspace git snapshot / rollback ───────────────────────────────────
+
+    m_registry.Register({
+        "workspace.snapshot",
+        "Create a local git snapshot commit of workspace/ (mods, services, state).",
+        {
+            {"type", "object"},
+            {"properties", {{"message", {{"type", "string"}}}}},
+            {"additionalProperties", false},
+        },
+        OperationEffect::Changes,
+        [](App& app, const Json& params) -> Json {
+            const std::string ws = app.Options().workspace.string();
+            const std::string msg = params.value("message", "A-UI snapshot");
+            const std::string cmd = "git -C \"" + ws + "\" init -q && git -C \"" + ws + "\" add -A && git -C \"" + ws + "\" commit -q -m \"" + msg + "\"";
+            const int rc = std::system(cmd.c_str());
+            return {{"ok", rc == 0}, {"workspace", ws}, {"message", msg}};
+        },
+    });
+
+    m_registry.Register({
+        "workspace.rollback",
+        "Rollback workspace/ to the previous git snapshot commit.",
+        {{"type", "object"}, {"properties", Json::object()}, {"additionalProperties", false}},
+        OperationEffect::Changes,
+        [](App& app, const Json&) -> Json {
+            const std::string ws = app.Options().workspace.string();
+            const std::string cmd = "git -C \"" + ws + "\" checkout -q -- .";
+            const int rc = std::system(cmd.c_str());
+            app.Mods().ReloadAll();
+            return {{"ok", rc == 0}, {"workspace", ws}};
+        },
+    });
+
+    // ─── Visual inspection, event bus, and CLI discovery ─────────────────────
+
+    m_registry.Register({
+        "ui.screenshot",
+        "Capture the live GPU window framebuffer to a PNG file so the agent can visually inspect A-UI.",
+        {
+            {"type", "object"},
+            {"properties", {{"path", {{"type", "string"}, {"description", "Output PNG path (default: workspace/screenshot.png)"}}}}},
+            {"additionalProperties", false},
+        },
+        OperationEffect::UsesWindow,
+        [](App& app, const Json& params) -> Json {
+            const std::string outPath = params.value("path", (app.Options().workspace / "screenshot.png").string());
+            int w = 0, h = 0;
+            if (!CaptureScreenshotPng(outPath, w, h)) {
+                throw std::runtime_error("Failed to capture GPU screenshot");
+            }
+            return {{"ok", true}, {"path", outPath}, {"width", w}, {"height", h}};
+        },
+    });
+
+    m_registry.Register({
+        "event.emit",
+        "Emit a named event on A-UI's event bus to wake any Python mod subscribed via `aui.on(event, fn)`.",
+        {
+            {"type", "object"},
+            {"properties", {
+                {"event", {{"type", "string"}}},
+                {"payload", {{"type", "object"}}},
+            }},
+            {"required", Json::array({"event"})},
+            {"additionalProperties", false},
+        },
+        OperationEffect::Changes,
+        [](App& app, const Json& params) -> Json {
+            const std::string ev = params.value("event", "");
+            const Json payload = params.contains("payload") ? params["payload"] : Json::object();
+            app.Mods().EmitEvent(ev, payload);
+            return {{"ok", true}, {"event", ev}};
+        },
+    });
+
+    m_registry.Register({
+        "providers.detect",
+        "Auto-detect installed AI agent CLIs on PATH (agy, claude, kimi, opencode, gemini, codex).",
+        {{"type", "object"}, {"properties", Json::object()}, {"additionalProperties", false}},
+        OperationEffect::Reads,
+        [](App&, const Json&) -> Json {
+            static constexpr const char* kClis[] = {"agy", "claude", "kimi", "opencode", "gemini", "codex"};
+            Json found = Json::array();
+            for (const char* cli : kClis) {
+                const std::string probe = std::string("command -v ") + cli + " >/dev/null 2>&1";
+                found.push_back({{"id", cli}, {"installed", std::system(probe.c_str()) == 0}});
+            }
+            return {{"providers", std::move(found)}};
+        },
+    });
+
+    m_registry.Register({
+        "chat.list",
+        "List all saved chats in workspace/chats with their auto-generated titles and media status.",
+        {{"type", "object"}, {"properties", Json::object()}, {"additionalProperties", false}},
+        OperationEffect::Reads,
+        [](App& app, const Json&) -> Json {
+            return {{"chats", app.ListChats()}};
+        },
+    });
+
+    m_registry.Register({
+        "chat.delete",
+        "Delete a saved chat JSON file and all of its attached media folder (workspace/chats/media/<id>/).",
+        {
+            {"type", "object"},
+            {"properties", {{"id", {{"type", "string"}}}}},
+            {"required", Json::array({"id"})},
+            {"additionalProperties", false},
+        },
+        OperationEffect::Changes,
+        [](App& app, const Json& params) -> Json {
+            std::string err;
+            if (!app.DeleteChat(params.value("id", ""), err)) throw std::runtime_error(err);
+            return {{"ok", true}};
+        },
+    });
+}
+
+void App::Draw(const char* gpuBackend) {
+    Tick();
+    if (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_K, false)) {
+        m_showPalette = !m_showPalette;
+        m_paletteFilter.clear();
+    }
+    DrawDockspace(gpuBackend);
+    DrawChatPanel(gpuBackend);
+    const bool prevReg = m_showRegistry;
+    const bool prevSvc = m_showServices;
+    const bool prevMod = m_showMods;
+    if (m_showRegistry) DrawRegistryPanel();
+    if (m_showServices) DrawServicesPanel();
+    if (m_showMods) DrawModsPanel();
+    m_mods.DrawPanels();
+    if (m_showPalette) DrawCommandPalette();
+    if (prevReg != m_showRegistry || prevSvc != m_showServices || prevMod != m_showMods) {
+        SaveState();
+    }
+}
+
+void App::DrawCommandPalette() {
+    ImGui::OpenPopup("Command Palette");
+    ImVec2 center = ImGui::GetMainViewport()->GetCenter();
+    ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(520.0f, 340.0f), ImGuiCond_Appearing);
+    if (ImGui::BeginPopupModal("Command Palette", &m_showPalette, ImGuiWindowFlags_NoResize)) {
+        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::InputTextWithHint("##palette_filter", "Search operations (e.g. mod, service, snapshot, theme)...", &m_paletteFilter);
+        ImGui::Separator();
+        ImGui::BeginChild("PaletteList", ImVec2(0.0f, -34.0f));
+        for (const Operation& op : m_registry.All()) {
+            if (!m_paletteFilter.empty() &&
+                op.name.find(m_paletteFilter) == std::string::npos &&
+                op.description.find(m_paletteFilter) == std::string::npos) {
+                continue;
+            }
+            const char* badge = op.effect == OperationEffect::Reads ? "READ" : "CHANGE";
+            const std::string label = std::string("[") + badge + "] " + op.name;
+            if (ImGui::Selectable(label.c_str())) {
+                if (op.inputSchema.value("required", Json::array()).empty()) {
+                    try {
+                        const Json res = m_registry.Call(*this, op.name, Json::object());
+                        m_messages.push_back({"system", op.name + " -> " + res.dump()});
+                        m_scrollToBottom = true;
+                    } catch (const std::exception& e) {
+                        m_messages.push_back({"error", e.what()});
+                    }
+                } else {
+                    m_messages.push_back({"system", "Run via chat or MCP: `" + op.name + "` — " + op.description});
+                    m_scrollToBottom = true;
+                }
+                m_showPalette = false;
+                ImGui::CloseCurrentPopup();
+            }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", op.description.c_str());
+        }
+        ImGui::EndChild();
+        if (ImGui::Button("Close") || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+            m_showPalette = false;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+}
+
+void App::DrawDockspace(const char*) {
+    ImGuiViewport* viewport = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(viewport->WorkPos);
+    ImGui::SetNextWindowSize(viewport->WorkSize);
+    ImGui::SetNextWindowViewport(viewport->ID);
+
+    ImGuiWindowFlags flags = ImGuiWindowFlags_MenuBar | ImGuiWindowFlags_NoDocking |
+                             ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse |
+                             ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+                             ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoNavFocus;
+
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    ImGui::Begin("AUI_DockHost", nullptr, flags);
+    ImGui::PopStyleVar(3);
+
+    if (ImGui::BeginMenuBar()) {
+        ImGui::TextColored(ImVec4(m_theme.accent[0], m_theme.accent[1], m_theme.accent[2], 1.0f), "A-UI");
+        ImGui::Separator();
+        if (ImGui::BeginMenu("Panels")) {
+            if (ImGui::MenuItem("Operation Registry", nullptr, &m_showRegistry)) SaveState();
+            if (ImGui::MenuItem("Services", nullptr, &m_showServices)) SaveState();
+            if (ImGui::MenuItem("Mods (Python)", nullptr, &m_showMods)) SaveState();
+            const auto modPanels = m_mods.PanelToggles();
+            if (!modPanels.empty()) {
+                ImGui::Separator();
+                for (const auto& [title, openFlag] : modPanels) {
+                    if (ImGui::MenuItem(title.c_str(), nullptr, openFlag)) {
+                        m_mods.SetPanelStates({{title, *openFlag}});
+                        SaveState();
+                    }
+                }
+            }
+            ImGui::Separator();
+            if (ImGui::MenuItem("Reset Layout")) {
+                m_showRegistry = true;
+                m_showServices = true;
+                m_showMods = true;
+                for (const auto& [title, openFlag] : modPanels) {
+                    *openFlag = true;
+                    m_mods.SetPanelStates({{title, true}});
+                }
+                std::error_code ec;
+                std::filesystem::remove(m_options.workspace / "layout.ini", ec);
+                m_firstLayout = true;
+                SaveState();
+            }
+            ImGui::EndMenu();
+        }
+        if (ImGui::BeginMenu("Provider")) {
+            auto pick = [&](const char* label, const char* id) {
+                if (ImGui::MenuItem(label, nullptr, m_activeProvider == id)) {
+                    m_activeProvider = id;
+                    m_savedMode.clear();
+                    SaveState();
+                    ConnectActiveProvider();
+                }
+            };
+            pick("Antigravity (ACP)", "antigravity");
+            pick("Kimi (ACP)", "kimi");
+            pick("OpenCode (ACP)", "opencode");
+            pick("Gemini (ACP)", "gemini");
+            if (!m_customProviders.empty()) {
+                ImGui::Separator();
+                for (const ProviderConfig& custom : m_customProviders) {
+                    pick(custom.name.c_str(), custom.id.c_str());
+                }
+            }
+        if (ImGui::MenuItem("Detect CLIs")) {
+            const Json res = m_registry.Call(*this, "providers.detect", Json::object());
+            m_messages.push_back({"system", "Detected CLIs:\n" + res.dump(2)});
+            m_scrollToBottom = true;
+        }
+        ImGui::EndMenu();
+        }
+        if (ImGui::BeginMenu("Model")) {
+            if (m_agent && !m_agent->AvailableModels().empty()) {
+                for (const auto& model : m_agent->AvailableModels()) {
+                    const bool selected = m_agent->CurrentModel() == model.id;
+                    if (ImGui::MenuItem(model.name.c_str(), nullptr, selected)) {
+                        m_savedModel = model.id;
+                        m_agent->SetModel(model.id);
+                        SaveState();
+                    }
+                }
+            } else {
+                ImGui::TextDisabled("No models reported");
+            }
+            ImGui::EndMenu();
+        }
+        if (ImGui::BeginMenu("Chat")) {
+            if (ImGui::MenuItem("New Chat")) {
+                NewChat();
+            }
+            if (ImGui::MenuItem("Command Palette (Ctrl+K)")) {
+                m_showPalette = true;
+                m_paletteFilter.clear();
+            }
+            const Json chats = ListChats();
+            if (!chats.empty()) {
+                ImGui::Separator();
+                for (const Json& c : chats) {
+                    const std::string cid = c.value("id", "");
+                    const std::string title = c.value("title", cid);
+                    if (ImGui::BeginMenu(title.c_str())) {
+                        if (ImGui::MenuItem("Open", nullptr, cid == m_activeChatId)) {
+                            LoadChat(cid);
+                        }
+                        if (ImGui::MenuItem("Delete chat & media")) {
+                            std::string err;
+                            if (!DeleteChat(cid, err)) m_messages.push_back({"error", err});
+                        }
+                        ImGui::EndMenu();
+                    }
+                }
+            }
+            ImGui::EndMenu();
+        }
+        if (ImGui::BeginMenu("Workspace")) {
+            if (ImGui::MenuItem("Git Snapshot")) {
+                const Json res = m_registry.Call(*this, "workspace.snapshot", {{"message", "Manual snapshot"}});
+                m_messages.push_back({"system", res.value("ok", false) ? "Workspace snapshot saved." : "Snapshot failed (nothing to commit or git missing)."});
+                m_scrollToBottom = true;
+            }
+            if (ImGui::MenuItem("Rollback Changes")) {
+                const Json res = m_registry.Call(*this, "workspace.rollback", Json::object());
+                m_messages.push_back({"system", res.value("ok", false) ? "Workspace rolled back to last snapshot." : "Rollback failed."});
+                m_scrollToBottom = true;
+            }
+            ImGui::EndMenu();
+        }
+        if (ImGui::BeginMenu("Mode")) {
+            const bool isBypass = m_agent && m_agent->BypassPermissions();
+            if (m_agent) {
+                for (const auto& mode : m_agent->AvailableModes()) {
+                    const bool selected = !isBypass && m_agent->CurrentMode() == mode.id;
+                    if (ImGui::MenuItem(mode.name.c_str(), nullptr, selected)) {
+                        m_savedMode = mode.id;
+                        m_savedBypass = false;
+                        m_agent->SetMode(mode.id);
+                        SaveState();
+                    }
+                    if (!mode.description.empty() && ImGui::IsItemHovered()) {
+                        ImGui::SetTooltip("%s", mode.description.c_str());
+                    }
+                }
+                if (!m_agent->AvailableModes().empty()) ImGui::Separator();
+                if (ImGui::MenuItem("Bypass permissions (auto-allow)", nullptr, isBypass)) {
+                    m_savedBypass = !isBypass;
+                    m_agent->SetBypassPermissions(m_savedBypass);
+                    SaveState();
+                    m_messages.push_back({"system", m_savedBypass ? "Bypass permissions enabled (auto-allowing tools)." : "Bypass permissions disabled (asking before tools)."});
+                    m_scrollToBottom = true;
+                }
+            } else {
+                ImGui::TextDisabled("Not connected");
+            }
+            ImGui::EndMenu();
+        }
+        if (m_options.safeMode) {
+            ImGui::Separator();
+            ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.25f, 1.0f), "SAFE MODE");
+        }
+        ImGui::EndMenuBar();
+    }
+
+    const ImGuiID dockId = ImGui::GetID("AUI_MainDockspace");
+    ImGui::DockSpace(dockId, ImVec2(0.0f, 0.0f));
+
+    if (m_firstLayout) {
+        m_firstLayout = false;
+        std::error_code ec;
+        const bool hasSavedLayout = std::filesystem::is_regular_file(m_options.workspace / "layout.ini", ec);
+        if (!hasSavedLayout) {
+            ImGui::DockBuilderRemoveNode(dockId);
+            ImGui::DockBuilderAddNode(dockId, ImGuiDockNodeFlags_DockSpace);
+            ImGui::DockBuilderSetNodeSize(dockId, viewport->WorkSize);
+
+            ImGuiID leftId = 0;
+            ImGuiID rightId = 0;
+            ImGuiID bottomRightId = 0;
+            ImGui::DockBuilderSplitNode(dockId, ImGuiDir_Right, 0.34f, &rightId, &leftId);
+            ImGui::DockBuilderSplitNode(rightId, ImGuiDir_Down, 0.45f, &bottomRightId, &rightId);
+
+            ImGui::DockBuilderDockWindow("Chat", leftId);
+            ImGui::DockBuilderDockWindow("Operation Registry", rightId);
+            ImGui::DockBuilderDockWindow("Mods (Python)", bottomRightId);
+            ImGui::DockBuilderDockWindow("Services", bottomRightId);
+            ImGui::DockBuilderFinish(dockId);
+        }
+    }
+
+    ImGui::End();
+}
+
+void App::DrawChatPanel(const char* gpuBackend) {
+    ImGui::Begin("Chat");
+
+    const float chipsHeight = m_pendingMedia.empty() ? 0.0f : (ImGui::GetFrameHeightWithSpacing() + 4.0f);
+    const float statusLineHeight = ImGui::GetTextLineHeightWithSpacing() + 2.0f;
+    const float footerHeight = ImGui::GetFrameHeightWithSpacing() + 14.0f + chipsHeight + statusLineHeight;
+    ImGui::BeginChild("ChatScroll", ImVec2(0.0f, -footerHeight), true);
+    for (size_t idx = 0; idx < m_messages.size(); ++idx) {
+        const ChatMessage& msg = m_messages[idx];
+        ImGui::PushID(static_cast<int>(idx));
+
+        if (msg.role == "tool" || msg.role == "thought") {
+            const bool isTool = msg.role == "tool";
+            std::string preview = msg.text;
+            if (const size_t nl = preview.find('\n'); nl != std::string::npos) preview.resize(nl);
+            if (preview.size() > 72) preview = preview.substr(0, 72) + "...";
+            const std::string label = (isTool ? "Tool: " : "Thinking: ") + preview;
+            ImGui::PushStyleColor(ImGuiCol_Text, isTool ? ImVec4(0.88f, 0.74f, 0.38f, 0.90f) : ImVec4(0.55f, 0.56f, 0.59f, 1.0f));
+            if (ImGui::TreeNodeEx("##compact", ImGuiTreeNodeFlags_SpanAvailWidth, "%s", label.c_str())) {
+                ImGui::PopStyleColor();
+                const UiFonts& fonts = GetFonts();
+                if (isTool && fonts.mono) ImGui::PushFont(fonts.mono);
+                ImGui::TextWrapped("%s", msg.text.c_str());
+                if (isTool && fonts.mono) ImGui::PopFont();
+                ImGui::TreePop();
+            } else {
+                ImGui::PopStyleColor();
+            }
+            ImGui::PopID();
+            continue;
+        }
+
+        const UiFonts& fonts = GetFonts();
+        if (fonts.bold) ImGui::PushFont(fonts.bold);
+        if (msg.role == "user") {
+            ImGui::TextColored(ImVec4(m_theme.accent[0], m_theme.accent[1], m_theme.accent[2], 1.0f), "You");
+        } else if (msg.role == "assistant") {
+            ImGui::TextColored(ImVec4(0.42f, 0.85f, 0.62f, 1.0f), "Agent");
+            ImGui::SameLine();
+            if (fonts.regular) ImGui::PushFont(fonts.regular);
+            if (ImGui::SmallButton("Copy")) {
+                ImGui::SetClipboardText(msg.text.c_str());
+            }
+            if (fonts.regular) ImGui::PopFont();
+        } else if (msg.role == "error") {
+            ImGui::TextColored(ImVec4(0.95f, 0.38f, 0.38f, 1.0f), "Error");
+        } else {
+            ImGui::TextDisabled("Kernel");
+        }
+        if (fonts.bold) ImGui::PopFont();
+
+        if (msg.role == "assistant" || msg.role == "user") {
+            DrawMarkdown(msg.text, m_theme.accent);
+        } else {
+            ImGui::TextWrapped("%s", msg.text.c_str());
+        }
+        for (const std::string& texKey : msg.imageKeys) {
+            int tw = 0, th = 0;
+            const uintptr_t tex = std::filesystem::is_regular_file(texKey)
+                ? LoadGpuTexture(texKey, tw, th)
+                : LoadGpuTextureFromMemory(texKey, {}, tw, th);
+            if (tex != 0 && tw > 0 && th > 0) {
+                const float maxW = 260.0f;
+                const float scale = tw > maxW ? (maxW / static_cast<float>(tw)) : 1.0f;
+                ImGui::Image(static_cast<ImTextureID>(tex), ImVec2(static_cast<float>(tw) * scale, static_cast<float>(th) * scale));
+            }
+        }
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::Spacing();
+        ImGui::PopID();
+    }
+
+    for (PermissionPrompt& perm : m_permissions) {
+        if (perm.resolved) continue;
+        ImGui::PushID(perm.requestId.c_str());
+        ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.30f, 1.0f), "Permission requested:");
+        ImGui::TextWrapped("%s", perm.title.c_str());
+        if (ImGui::Button("Allow")) {
+            if (m_agent) m_agent->AnswerPermission(perm.requestId, true);
+            perm.resolved = true;
+            m_messages.push_back({"system", "Allowed: " + perm.title});
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Deny")) {
+            if (m_agent) m_agent->AnswerPermission(perm.requestId, false);
+            perm.resolved = true;
+            m_messages.push_back({"system", "Denied: " + perm.title});
+        }
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::PopID();
+    }
+
+    if (m_scrollToBottom) {
+        ImGui::SetScrollHereY(1.0f);
+        m_scrollToBottom = false;
+    }
+    ImGui::EndChild();
+
+    if (!m_pendingMedia.empty()) {
+        for (size_t i = 0; i < m_pendingMedia.size(); ++i) {
+            if (i > 0) ImGui::SameLine();
+            ImGui::PushID(static_cast<int>(i));
+            const size_t kb = (m_pendingMedia[i].byteSize + 1023) / 1024;
+            const std::string name = m_pendingMedia[i].label.empty() ? m_pendingMedia[i].kind : m_pendingMedia[i].label;
+            const std::string chip = "[" + name + " · " + std::to_string(kb) + " KB] x";
+            if (ImGui::SmallButton(chip.c_str())) {
+                m_pendingMedia.erase(m_pendingMedia.begin() + static_cast<std::ptrdiff_t>(i));
+                ImGui::PopID();
+                break;
+            }
+            ImGui::PopID();
+        }
+    }
+
+    auto tryPasteMedia = [&]() {
+        const std::vector<ClipboardMedia> items = ReadClipboardMedia();
+        if (items.empty()) return false;
+        for (const ClipboardMedia& item : items) {
+            MediaAttachment att;
+            att.kind = item.kind;
+            att.mimeType = item.mimeType;
+            att.path = item.path;
+            att.label = item.path.empty() ? item.kind : std::filesystem::path(item.path).filename().string();
+            att.byteSize = item.bytes.size();
+            if ((item.kind == "image" || item.kind == "audio") && !item.bytes.empty()) {
+                att.base64Data = Base64Encode(item.bytes);
+            }
+            if (item.kind == "image" && !item.bytes.empty()) {
+                std::error_code ec;
+                const std::filesystem::path mediaDir = m_options.workspace / "chats" / "media" / m_activeChatId;
+                std::filesystem::create_directories(mediaDir, ec);
+                const std::string ext = item.mimeType == "image/jpeg" ? ".jpg" : item.mimeType == "image/bmp" ? ".bmp" : ".png";
+                const std::filesystem::path file = mediaDir / ("img-" + std::to_string(std::time(nullptr)) + "-" + std::to_string(m_pendingMedia.size()) + ext);
+                std::ofstream out(file, std::ios::binary | std::ios::trunc);
+                if (out) {
+                    out.write(reinterpret_cast<const char*>(item.bytes.data()), static_cast<std::streamsize>(item.bytes.size()));
+                    att.path = file.string();
+                }
+            }
+            m_pendingMedia.push_back(std::move(att));
+        }
+        return true;
+    };
+
+    const ImGuiIO& io = ImGui::GetIO();
+    if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_V, false)) {
+        tryPasteMedia();
+    }
+
+    const bool active = m_agent && m_agent->IsTurnActive();
+    const float buttonWidth = active ? 236.0f : 156.0f;
+    ImGui::SetNextItemWidth(-(buttonWidth + ImGui::GetStyle().ItemSpacing.x));
+    const bool submitted = ImGui::InputTextWithHint(
+        "##chat_input",
+        "Message Antigravity (Ctrl+V: image/audio/video/file), or /ops, /theme #RRGGBB...",
+        &m_input,
+        ImGuiInputTextFlags_EnterReturnsTrue);
+    ImGui::SameLine();
+    if (ImGui::Button("Media", ImVec2(64.0f, 0.0f))) {
+        if (!tryPasteMedia()) {
+            m_messages.push_back({"system", "No image, audio, video, or file found in clipboard."});
+            m_scrollToBottom = true;
+        }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Send", ImVec2(76.0f, 0.0f)) || submitted) {
+        SubmitPrompt();
+        ImGui::SetKeyboardFocusHere(-1);
+    }
+    if (active) {
+        ImGui::SameLine();
+        if (ImGui::Button("Stop", ImVec2(76.0f, 0.0f))) {
+            m_agent->Cancel();
+        }
+    }
+
+    const std::string status = m_agent ? m_agent->StatusText() : "disconnected";
+    const std::string modeLabel = m_agent
+        ? (m_agent->BypassPermissions() ? "bypass" : (m_agent->CurrentMode().empty() ? "default" : m_agent->CurrentMode()))
+        : "none";
+    const std::string usage = (m_agent && !m_agent->UsageSummary().empty()) ? ("  |  " + m_agent->UsageSummary()) : "";
+    const std::string modelShort = (m_agent && !m_agent->CurrentModel().empty()) ? ("  |  " + m_agent->CurrentModel()) : "";
+    ImGui::Spacing();
+    ImGui::TextDisabled("%s  |  %s [%s]  |  mode:%s%s%s  |  mods:%s",
+                        gpuBackend,
+                        m_activeProvider.c_str(),
+                        status.c_str(),
+                        modeLabel.c_str(),
+                        modelShort.c_str(),
+                        usage.c_str(),
+                        m_mods.IsReady() ? "on" : "off");
+
+    ImGui::End();
+}
+
+void App::SubmitPrompt() {
+    if (m_input.empty() && m_pendingMedia.empty()) return;
+    const std::string prompt = std::move(m_input);
+    const std::vector<MediaAttachment> media = std::move(m_pendingMedia);
+    m_input.clear();
+    m_pendingMedia.clear();
+
+    std::string display = prompt;
+    std::vector<std::string> thumbKeys;
+    if (!media.empty()) {
+        std::string tags;
+        for (const MediaAttachment& m : media) {
+            tags += (tags.empty() ? "" : ", ") + (m.label.empty() ? m.kind : m.label);
+            if (m.kind == "image" && !m.path.empty()) {
+                thumbKeys.push_back(m.path);
+            }
+        }
+        display += (display.empty() ? "" : "\n") + std::string("[Attached: ") + tags + "]";
+    }
+    if (m_activeChatTitle.empty() && !prompt.empty() && !prompt.starts_with("/")) {
+        std::string title = prompt;
+        if (const size_t nl = title.find('\n'); nl != std::string::npos) title.resize(nl);
+        if (title.size() > 42) title = title.substr(0, 42) + "...";
+        m_activeChatTitle = title;
+    }
+    m_messages.push_back({"user", display, std::move(thumbKeys)});
+    SaveActiveChat();
+    m_mods.EmitEvent("chat_message", {{"role", "user"}, {"text", prompt}});
+    m_streamingAssistant = false;
+    m_streamingThought = false;
+
+    if (prompt == "/ops") {
+        m_messages.push_back({"system", m_registry.DescribeAll().dump(2)});
+    } else if (prompt == "/reconnect") {
+        ConnectActiveProvider();
+    } else if (prompt == "/reload") {
+        m_mods.ReloadAll();
+    } else if (prompt.starts_with("/theme ")) {
+        const std::string hex = prompt.substr(7);
+        try {
+            const Json res = m_registry.Call(*this, "ui.theme.set_accent", {{"hex", hex}});
+            m_messages.push_back({"system", "Applied live accent color: " + res.value("accent", hex)});
+        } catch (const std::exception& e) {
+            m_messages.push_back({"error", e.what()});
+        }
+    } else if (m_httpAgent) {
+        m_httpAgent->SendPrompt(prompt);
+    } else if (m_agent) {
+        m_agent->SendPromptWithMedia(prompt, media);
+    } else {
+        m_messages.push_back({"system", "No agent connected. Run /reconnect or disable --safe."});
+    }
+    m_scrollToBottom = true;
+}
+
+void App::DrawRegistryPanel() {
+    ImGui::Begin("Operation Registry", &m_showRegistry);
+    ImGui::TextDisabled("Exposed via MCP (%zu ops):", m_registry.All().size());
+    if (!m_channel.SocketPath().empty()) {
+        ImGui::TextDisabled("Socket: %s", m_channel.SocketPath().c_str());
+    }
+    ImGui::Separator();
+    for (const Operation& op : m_registry.All()) {
+        const char* badge = op.effect == OperationEffect::Reads ? "READ"
+                            : op.effect == OperationEffect::Changes ? "CHANGE"
+                            : "WINDOW";
+        if (ImGui::TreeNode(op.name.c_str(), "[%s] %s", badge, op.name.c_str())) {
+            ImGui::TextWrapped("%s", op.description.c_str());
+            ImGui::TextDisabled("%s", op.inputSchema.dump(2).c_str());
+            ImGui::TreePop();
+        }
+    }
+    ImGui::End();
+}
+
+void App::DrawServicesPanel() {
+    ImGui::Begin("Services", &m_showServices);
+    ImGui::TextDisabled("Dir: %s", (m_options.workspace / "services").string().c_str());
+    ImGui::Separator();
+    const Json services = m_services.DescribeAll();
+    if (services.empty()) {
+        ImGui::TextWrapped("No services yet. Ask the agent to create a cron or background worker via `service.create`.");
+    }
+    for (const Json& svc : services) {
+        const std::string name = svc.value("name", "");
+        const std::string state = svc.value("state", "stopped");
+        const double interval = svc.value("intervalSeconds", 0.0);
+        ImGui::PushID(name.c_str());
+        ImGui::Text("%s [%s]", name.c_str(), state.c_str());
+        if (interval > 0.0) {
+            ImGui::SameLine();
+            ImGui::TextDisabled("(every %.0fs)", interval);
+        }
+        if (ImGui::SmallButton("Start")) {
+            std::string err;
+            if (!m_services.StartService(name, err)) m_messages.push_back({"error", err});
+        }
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Stop")) {
+            std::string err;
+            if (!m_services.StopService(name, err)) m_messages.push_back({"error", err});
+        }
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Logs")) {
+            m_selectedServiceLogs = name;
+        }
+        ImGui::Separator();
+        ImGui::PopID();
+    }
+    if (!m_selectedServiceLogs.empty()) {
+        ImGui::TextDisabled("Logs: %s", m_selectedServiceLogs.c_str());
+        const Json lines = m_services.LogsOf(m_selectedServiceLogs);
+        ImGui::BeginChild("ServiceLogBox", ImVec2(0.0f, 110.0f), true);
+        for (const Json& l : lines) ImGui::TextUnformatted(l.get<std::string>().c_str());
+        ImGui::EndChild();
+    }
+    ImGui::End();
+}
+
+void App::DrawModsPanel() {
+    ImGui::Begin("Mods (Python)", &m_showMods);
+    ImGui::TextDisabled("Dir: %s", (m_options.workspace / "mods").string().c_str());
+    ImGui::TextDisabled("Python 3.14 host: %s", m_mods.IsReady() ? "active (hot reload)" : "inactive");
+    if (!m_mods.LoadError().empty()) {
+        ImGui::TextColored(ImVec4(0.95f, 0.38f, 0.38f, 1.0f), "%s", m_mods.LoadError().c_str());
+    }
+    if (ImGui::Button("Reload All")) {
+        m_mods.ReloadAll();
+    }
+    ImGui::Separator();
+    const Json mods = m_mods.DescribeMods();
+    if (mods.empty()) {
+        ImGui::TextWrapped("No mods yet. Save a .py file in workspace/mods/ or ask the agent to call `mod.write`.");
+    } else {
+        for (const Json& mod : mods) {
+            const std::string name = mod.value("name", "");
+            const std::string state = mod.value("state", "");
+            const std::string err = mod.value("error", "");
+            ImGui::Text("%s [%s]", name.c_str(), state.c_str());
+            if (!err.empty()) {
+                ImGui::TextColored(ImVec4(0.95f, 0.38f, 0.38f, 1.0f), "  %s", err.c_str());
+            }
+        }
+    }
+    ImGui::Spacing();
+    ImGui::Separator();
+    if (ImGui::ColorEdit3("Live Accent", m_theme.accent)) {
+        ApplyTheme(m_theme);
+    }
+    ImGui::End();
+}
+
+} // namespace aui

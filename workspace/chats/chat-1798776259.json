@@ -1,0 +1,11 @@
+{
+  "id": "chat-1798776259",
+  "messages": [
+    {
+      "role": "system",
+      "text": "A-UI ready (GPU-rendered + MCP + Python 3.14 mods + Services). Commands: /ops, /theme #RRGGBB, /reconnect, /reload"
+    }
+  ],
+  "provider": "antigravity",
+  "sessionId": ""
+}

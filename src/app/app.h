@@ -1,0 +1,107 @@
+#pragma once
+#include "agent/acp_link.h"
+#include "agent/http_link.h"
+#include "mods/mod_host.h"
+#include "remote/channel.h"
+#include "remote/registry.h"
+#include "services/supervisor.h"
+#include "ui/theme.h"
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace aui {
+
+struct ChatMessage {
+    std::string role; // "user", "assistant", "thought", "tool", "system", "error"
+    std::string text;
+    std::vector<std::string> imageKeys = {}; // cached GPU texture keys for inline thumbnails
+};
+
+struct PermissionPrompt {
+    std::string requestId;
+    std::string title;
+    bool resolved = false;
+};
+
+struct RuntimeOptions {
+    std::filesystem::path workspace = "workspace";
+    std::filesystem::path appDir = ".";
+    bool safeMode = false;
+};
+
+class App {
+public:
+    explicit App(RuntimeOptions options);
+    ~App();
+
+    void StartRuntimeServices();
+    void RegisterCoreOperations();
+    void Tick();
+    void Draw(const char* gpuBackend);
+
+    OperationRegistry& Registry() { return m_registry; }
+    const OperationRegistry& Registry() const { return m_registry; }
+    const RuntimeOptions& Options() const { return m_options; }
+    ThemeColors& Theme() { return m_theme; }
+    const ThemeColors& Theme() const { return m_theme; }
+    std::vector<ChatMessage>& Messages() { return m_messages; }
+    ModHost& Mods() { return m_mods; }
+    ServiceSupervisor& Services() { return m_services; }
+    const std::string& SocketPath() const { return m_channel.SocketPath(); }
+
+private:
+    std::filesystem::path FindPythonFile(const std::filesystem::path& rel) const;
+    void LoadState();
+    void SaveState() const;
+    void LoadCustomProviders();
+    void SaveActiveChat() const;
+    void LoadChat(const std::string& chatId);
+    bool DeleteChat(const std::string& chatId, std::string& error);
+    void NewChat();
+    Json ListChats() const;
+    std::string ChatTitleOf(const std::string& chatId) const;
+    void DrawCommandPalette();
+    void ConnectActiveProvider();
+    void HandleAgentEvent(const TimelineEvent& ev);
+    void DrawDockspace(const char* gpuBackend);
+    void DrawChatPanel(const char* gpuBackend);
+    void DrawRegistryPanel();
+    void DrawServicesPanel();
+    void DrawModsPanel();
+    void SubmitPrompt();
+
+    RuntimeOptions m_options;
+    OperationRegistry m_registry;
+    RemoteChannel m_channel;
+    ModHost m_mods;
+    ServiceSupervisor m_services;
+    ThemeColors m_theme;
+    std::unique_ptr<AcpLink> m_agent;
+    std::unique_ptr<HttpLink> m_httpAgent;
+    std::vector<ChatMessage> m_messages;
+    std::vector<PermissionPrompt> m_permissions;
+    std::vector<MediaAttachment> m_pendingMedia;
+    std::vector<ProviderConfig> m_customProviders;
+    std::string m_input;
+    std::string m_activeChatId;
+    std::string m_activeChatTitle;
+    std::string m_activeProvider = "antigravity";
+    std::string m_savedMode;
+    std::string m_savedModel;
+    std::string m_paletteFilter;
+    bool m_savedBypass = false;
+    bool m_showPalette = false;
+    std::string m_selectedServiceLogs;
+    bool m_runtimeStarted = false;
+    bool m_streamingAssistant = false;
+    bool m_streamingThought = false;
+    bool m_scrollToBottom = false;
+    bool m_firstLayout = true;
+    bool m_showRegistry = true;
+    bool m_showServices = true;
+    bool m_showMods = true;
+};
+
+} // namespace aui

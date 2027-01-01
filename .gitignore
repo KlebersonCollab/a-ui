@@ -1,0 +1,9 @@
+.zig-cache/
+zig-out/
+thirdparty/sdl3-build/
+thirdparty/sdl3-install/
+workspace/layout.ini
+workspace/state.json
+workspace/screenshot.png
+*.pyc
+__pycache__/
